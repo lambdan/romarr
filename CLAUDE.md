@@ -57,3 +57,19 @@ Private repo to start. Maybe public later.
 - One library per romset (like Sonarr: a series lives in one root folder).
 - The same ROM can appear in multiple romsets. The romset folders are the source of truth; shared files are hardlinked between romset folders when they are on the same volume, otherwise copied (same as Sonarr). The DB file table tracks each placement and which physical file (inode) it shares.
     - A hardlink requires identical bytes, so a ROM stored zipped in one romset and raw in another is two separate files.
+- DAT updates: match old -> new entries by checksum, rename files on disk to new names (show a preview first, like Sonarr's rename preview). Games removed from the DAT are kept and flagged "no longer in DAT". Old DAT versions are kept in the DB as history (cheap; no duplicate files on disk).
+- Headers (NES, FDS, Atari 7800, Lynx…): files are stored on disk as dumped, header included, so they stay usable without romArr. Store both checksums (with and without header) and match on either. Header detection follows clrmamepro's header skipper rules.
+- Discs: one stored item per DAT game. Redump lists each disc of a multi-disc game as its own game, so each disc is its own file (eg `Final Fantasy VII (USA) (Disc 1).chd`), flat in the romset folder. Discs are grouped by title for 1G1R and export, where an `.m3u` playlist is generated.
+    - PBP (PS1 eboots) can't be matched against Redump (repacked/compressed, often not reproducible), so they go to Unmatched. Conversion maybe later.
+- MAME/arcade is out of scope for v1 (merged/split/non-merged sets are a project of their own).
+- Zips are TorrentZip-style (fixed timestamps, file order and compression) so the same ROM always gives byte-identical zips: needed for dedupe and hardlinks.
+- CHD: record Redump track checksums at import; bitrot check uses the stored file hash + `chdman verify`.
+- Container supports `PUID`/`PGID` (linuxserver.io style) so files on disk aren't owned by root.
+- Library scan adopts files placed in romset folders by hand (identify by checksum, rename, track), like Sonarr's library import.
+- Import folder: a mounted `/import` volume that is processed automatically (wait until a file's size is stable before touching it). Option per import folder for what happens to imported files afterwards: delete, move to a processed folder, or leave.
+- Unmatched files (no checksum match in any romset) go to an Unmatched queue in the UI. User can assign to a custom romset (a custom romset is effectively a user-maintained DAT), ignore, or delete. Suggest likely matches by name (eg "looks like a patched Mother 3 (Japan)").
+- Browser uploads are fine without chunking (runs locally), but the UI points to the import folder / bulk scan for big files.
+- File names are always sanitized (safe on exFAT/Windows, length limits). Mostly a no-op for No-Intro/Redump names, but custom sets need it.
+- BIOS: tracked as "system files", separate from games (excluded from 1G1R, can always be included in exports). Sources: BIOS entries in No-Intro/Redump DATs, Redump BIOS DATs, and libretro's `System.dat` (libretro-database), which also gives the file names RetroArch expects -> export preset "RetroArch system folder".
+- REST API with an API key (like the Arr apps).
+- Tests use made-up files and made-up DATs. Never commit real ROMs.
