@@ -5,7 +5,9 @@ from fastapi.responses import FileResponse
 
 from romarr import __version__
 from romarr.api import (
+    collections,
     dats,
+    exports,
     games,
     imports,
     jobs,
@@ -24,7 +26,7 @@ from romarr.config import get_config
 def create_app() -> FastAPI:
     app = FastAPI(title="romArr", version=__version__)
     modules = (system, settings, libraries, jobs, dats, systems, romsets, games, search)
-    for module in (*modules, imports, unmatched, stats):
+    for module in (*modules, imports, unmatched, stats, collections, exports):
         app.include_router(module.router)
 
     static_dir = get_config().static_dir

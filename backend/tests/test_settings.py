@@ -5,6 +5,8 @@ async def test_defaults(client):
         "worker_concurrency": 2,
         "import_folders": [{"path": "/import", "after": "leave", "move_to": None}],
         "import_scan_minutes": 1,
+        "region_priority": ["USA", "World", "Europe", "Japan"],
+        "language_priority": ["En"],
         "recycle_bin_days": 7,
     }
 

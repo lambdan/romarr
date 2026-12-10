@@ -84,6 +84,8 @@ export interface AppSettings {
   worker_concurrency: number
   import_folders: ImportFolder[]
   import_scan_minutes: number
+  region_priority: string[]
+  language_priority: string[]
   recycle_bin_days: number
 }
 
@@ -296,4 +298,68 @@ export function uploadFiles(files: File[], onProgress: (fraction: number) => voi
     xhr.onerror = () => reject(new ApiError(0, 'Upload failed: connection lost'))
     xhr.send(form)
   })
+}
+
+export interface CollectionRules {
+  romset_ids: number[]
+  system_ids: number[]
+  query: string | null
+  one_g1r: boolean
+  include_unreleased: boolean
+  include_bios: boolean
+  wanted_only: boolean
+  owned: 'any' | 'owned' | 'missing'
+}
+
+export interface GameCollection {
+  id: number
+  name: string
+  kind: 'manual' | 'rules'
+  rules: CollectionRules | null
+  created_at: string
+  games: number
+  owned: number
+}
+
+export interface CollectionGame extends GameSummary {
+  romset_id: number
+  romset_name: string
+}
+
+export interface ExportSource {
+  romset_id?: number
+  collection_id?: number
+  game_ids?: number[]
+}
+
+export interface ExportOptions {
+  one_g1r: boolean
+  format: 'as_stored' | 'raw' | 'zip' | '7z'
+  naming: 'no-intro' | 'goodset'
+  layout: 'flat' | 'alpha' | 'chunks'
+  max_per_folder: number
+  preset: 'default' | 'pocket' | 'retroarch'
+  system_folders: 'auto' | 'always' | 'never'
+  include_bios: boolean
+  m3u: boolean
+  hardlinks: boolean
+}
+
+export interface ExportPreview {
+  games: number
+  missing: number
+  files: number
+  total_bytes: number
+  sizes_known: boolean
+  warnings: string[]
+  entries: { path: string; size: number | null }[]
+  download_name: string
+}
+
+/** Same encoding as the server: base64url of the JSON, without padding. */
+export function exportSpec(source: ExportSource, options: ExportOptions): string {
+  const bytes = new TextEncoder().encode(JSON.stringify({ source, options }))
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }

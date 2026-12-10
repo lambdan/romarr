@@ -35,6 +35,13 @@ class AppSettings(BaseModel):
         description="Folders checked for new files to import.",
     )
     import_scan_minutes: int = Field(default=1, ge=1, le=1440)
+    region_priority: list[str] = Field(
+        default_factory=lambda: ["USA", "World", "Europe", "Japan"],
+        description="1G1R: preferred regions, best first.",
+    )
+    language_priority: list[str] = Field(
+        default_factory=lambda: ["En"], description="1G1R: preferred languages, best first."
+    )
     recycle_bin_days: int = Field(
         default=7, ge=0, le=365, description="Deleted files are kept this long. 0 keeps them."
     )

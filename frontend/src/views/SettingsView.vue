@@ -186,6 +186,18 @@ onMounted(async () => {
         <h2 class="h5">Files and jobs</h2>
         <div class="row g-3">
           <div class="col-12 col-md-4">
+            <label for="regions" class="form-label small">1G1R: preferred regions, best first</label>
+            <input id="regions" class="form-control" :value="settings.region_priority.join(', ')" aria-describedby="regions-help"
+              @change="settings.region_priority = ($event.target as HTMLInputElement).value.split(',').map((s) => s.trim()).filter(Boolean)" />
+            <div id="regions-help" class="form-text">As written in No-Intro names, eg USA, World, Europe, Japan</div>
+          </div>
+          <div class="col-12 col-md-4">
+            <label for="languages" class="form-label small">1G1R: preferred languages</label>
+            <input id="languages" class="form-control" :value="settings.language_priority.join(', ')" aria-describedby="languages-help"
+              @change="settings.language_priority = ($event.target as HTMLInputElement).value.split(',').map((s) => s.trim()).filter(Boolean)" />
+            <div id="languages-help" class="form-text">Two-letter codes, eg En, Fr</div>
+          </div>
+          <div class="col-12 col-md-4">
             <label for="recycle-days" class="form-label small">Keep deleted files in the recycle bin for (days)</label>
             <input id="recycle-days" v-model.number="settings.recycle_bin_days" type="number" min="0" max="365" class="form-control" aria-describedby="recycle-help" />
             <div id="recycle-help" class="form-text">Each library has its own <code>.romarr-recycle</code> folder. 0 keeps files forever.</div>

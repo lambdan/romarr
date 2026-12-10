@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { api, type GameFilter, type GamePage, type Job, type Romset, type StorageFormat } from '../api'
+import { api, type GameCollection, type GameFilter, type GamePage, type Job, type Romset, type StorageFormat } from '../api'
 import RomsetProgress from '../components/RomsetProgress.vue'
 import { debounce } from '../debounce'
 import { formatBytes, formatTime } from '../format'
@@ -15,6 +15,7 @@ const romsetId = computed(() => Number(route.params.id))
 const romset = ref<Romset | null>(null)
 const page = ref<GamePage | null>(null)
 const error = ref<string | null>(null)
+const notice = ref<string | null>(null)
 const filter = ref<GameFilter>('all')
 const query = ref('')
 const offset = ref(0)
@@ -131,6 +132,27 @@ async function setFormat(event: Event) {
 }
 
 const scanning = ref(false)
+const collections = ref<GameCollection[]>([])
+const manualCollections = computed(() => collections.value.filter((c) => c.kind === 'manual'))
+
+async function addToCollection(event: Event) {
+  const select = event.target as HTMLSelectElement
+  let id: number | null = select.value === 'new' ? null : Number(select.value)
+  select.value = ''
+  try {
+    if (id === null) {
+      const name = prompt('Name of the new collection')
+      if (!name) return
+      id = (await api.post<GameCollection>('/collections', { name })).id
+    }
+    const c = await api.post<GameCollection>(`/collections/${id}/games`, { game_ids: [...selected.value] })
+    selected.value = new Set()
+    collections.value = await api.get<GameCollection[]>('/collections')
+    notice.value = `Added to ${c.name} (${c.games} games)`
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
 
 /** Adopt files put in the romset folder by hand. */
 async function scan() {
@@ -167,16 +189,21 @@ watch(romsetId, () => {
   offset.value = 0
   reload()
 })
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  collections.value = await api.get<GameCollection[]>('/collections').catch(() => [])
+})
 </script>
 
 <template>
   <div class="mb-1 small"><RouterLink to="/">Overview</RouterLink> / {{ romset?.name ?? '…' }}</div>
   <div v-if="error" class="alert alert-danger">{{ error }}</div>
+  <div v-if="notice" class="alert alert-success py-2">{{ notice }}</div>
 
   <template v-if="romset">
     <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
       <h1 class="h3 mb-0 me-auto">{{ romset.name }}</h1>
+      <RouterLink :to="`/export?romset=${romset.id}`" class="btn btn-outline-primary btn-sm">Export</RouterLink>
       <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="scanning" @click="scan">
         {{ scanning ? 'Scanning…' : 'Scan folder' }}
       </button>
@@ -232,6 +259,12 @@ onMounted(reload)
       <template v-if="selected.size">
         <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="busy" @click="setWanted(true, 'selected')">Mark wanted</button>
         <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="busy" @click="setWanted(false, 'selected')">Mark not wanted</button>
+        <label for="add-to-collection" class="visually-hidden">Add selected games to a collection</label>
+        <select id="add-to-collection" class="form-select form-select-sm w-auto" :disabled="busy" @change="addToCollection">
+          <option value="">Add to collection…</option>
+          <option v-for="c in manualCollections" :key="c.id" :value="c.id">{{ c.name }}</option>
+          <option value="new">New collection…</option>
+        </select>
       </template>
       <template v-else-if="query.trim() && page.total">
         <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="busy" @click="setWanted(true, 'matching')">Mark all {{ page.total }} wanted</button>

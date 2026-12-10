@@ -6,13 +6,20 @@ whatever layout your device wants. Runs fully offline in Docker.
 
 romArr does not download ROMs. It assumes you dump your own cartridges and discs.
 
-**Status:** early development. The app skeleton (settings, libraries, background jobs) works;
-DAT import and ROM matching are next. See `CLAUDE.md` for the design and milestones.
+**Status:** early development. Working: DAT import (No-Intro, Redump, daily packs), importing
+ROMs by upload, import folder or bulk scan (TorrentZip, CHD, hardlinks, recycle bin), library
+scans, collections, 1G1R and exports (browser zip or folder; Analogue Pocket and RetroArch
+layouts). Integrity checks, backups and sync are next. See `CLAUDE.md` for the design and
+milestones.
+
+Folders in `compose.yaml`: `/config` (database backups, logs, DATs), `/roms` (add it as a
+library in Settings), `/import` (checked every minute for new files) and `/export` (exports
+to folders).
 
 ## Running it
 
 ```sh
-mkdir -p data/config data/roms data/import   # create these yourself, or Docker makes them owned by root
+mkdir -p data/config data/roms data/import data/export   # create these yourself, or Docker makes them owned by root
 docker compose up -d
 ```
 

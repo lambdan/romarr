@@ -17,6 +17,8 @@ const nav = [
   { to: '/', label: 'Overview' },
   { to: '/import', label: 'Import' },
   { to: '/unmatched', label: 'Unmatched' },
+  { to: '/collections', label: 'Collections' },
+  { to: '/export', label: 'Export' },
   { to: '/stats', label: 'Stats' },
   { to: '/activity', label: 'Activity' },
   { to: '/settings', label: 'Settings' },
