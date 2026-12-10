@@ -63,11 +63,14 @@ def job_out(job: Job) -> JobOut:
 async def list_jobs(
     session: SessionDep,
     status: JobStatus | None = None,
+    kind: str | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> list[JobOut]:
     stmt = select(Job).order_by(Job.id.desc()).limit(limit)
     if status is not None:
         stmt = stmt.where(Job.status == status)
+    if kind is not None:
+        stmt = stmt.where(Job.kind == kind)
     return [job_out(job) for job in (await session.scalars(stmt)).all()]
 
 

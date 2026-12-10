@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from romarr.files.hashing import CHUNK, sha1_file
 from romarr.libraries import TMP_DIR_NAME
 from romarr.models import FileOp, Library, StoredFile
+from romarr.stats import bump
 
 log = logging.getLogger(__name__)
 
@@ -126,18 +127,24 @@ async def place(
     session.add(op)
     await session.commit()
 
-    def move_into_place() -> None:
+    def move_into_place() -> bool:
+        """Returns True if the file was hardlinked."""
         final.parent.mkdir(parents=True, exist_ok=True)
+        if temp is not None and final.exists() and os.path.samefile(final, temp):
+            # Adopting a file that is already exactly where it belongs.
+            temp.unlink()
+            return False
         if final.exists() or final.is_symlink():
             moved = recycle(root, final)
             log.info("Moved %s out of the way to %s", final, moved)
             final.parent.mkdir(parents=True, exist_ok=True)
         if temp is not None:
             os.replace(temp, final)
-            return
+            return False
         assert link_from is not None
         try:
             os.link(link_from, final)
+            return True
         except OSError:
             # Different volume or a filesystem without hardlinks: copy and check instead.
             tmp = new_temp_path(root, final.suffix)
@@ -146,10 +153,18 @@ async def place(
                 tmp.unlink(missing_ok=True)
                 raise OSError(f"Copy of {link_from} does not match") from None
             os.replace(tmp, final)
+            return False
 
-    await asyncio.to_thread(move_into_place)
+    linked = await asyncio.to_thread(move_into_place)
     stored = await asyncio.to_thread(_record, library, rel, final, data)
     session.add(stored)
+    inside = sum(int(e.get("size") or 0) for e in data.get("contents", []))
+    await bump(
+        session,
+        hardlinks_made=int(linked),
+        bytes_saved_hardlinks=stored.size if linked else 0,
+        bytes_saved_compression=max(0, inside - stored.size) if not linked else 0,
+    )
     op.state = "done"
     await session.commit()
     return stored

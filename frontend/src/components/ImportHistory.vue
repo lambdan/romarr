@@ -76,7 +76,7 @@ defineExpose({ load })
             <td>
               <RouterLink v-if="e.game" :to="`/games/${e.game.id}`">{{ e.game.name }}</RouterLink>
               <div v-if="e.romset" class="small text-body-secondary">{{ e.romset.name }}</div>
-              <RouterLink v-if="e.result === 'unmatched'" to="/unmatched" class="small">Unmatched queue</RouterLink>
+              <RouterLink v-if="e.result === 'unmatched' && e.source !== 'bulk_scan'" to="/unmatched" class="small">Unmatched queue</RouterLink>
             </td>
           </tr>
         </tbody>

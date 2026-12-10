@@ -13,6 +13,7 @@ from romarr.api import (
     romsets,
     search,
     settings,
+    stats,
     system,
     systems,
     unmatched,
@@ -22,9 +23,8 @@ from romarr.config import get_config
 
 def create_app() -> FastAPI:
     app = FastAPI(title="romArr", version=__version__)
-    for module in (
-        system, settings, libraries, jobs, dats, systems, romsets, games, search, imports, unmatched
-    ):  # fmt: skip
+    modules = (system, settings, libraries, jobs, dats, systems, romsets, games, search)
+    for module in (*modules, imports, unmatched, stats):
         app.include_router(module.router)
 
     static_dir = get_config().static_dir

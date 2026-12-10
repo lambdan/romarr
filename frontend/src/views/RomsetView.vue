@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { api, type GameFilter, type GamePage, type Romset, type StorageFormat } from '../api'
+import { api, type GameFilter, type GamePage, type Job, type Romset, type StorageFormat } from '../api'
 import RomsetProgress from '../components/RomsetProgress.vue'
 import { debounce } from '../debounce'
 import { formatBytes, formatTime } from '../format'
@@ -130,6 +130,26 @@ async function setFormat(event: Event) {
   }
 }
 
+const scanning = ref(false)
+
+/** Adopt files put in the romset folder by hand. */
+async function scan() {
+  scanning.value = true
+  try {
+    let job = await api.post<Job>(`/romsets/${romsetId.value}/scan`, {})
+    while (job.status === 'queued' || job.status === 'running') {
+      await new Promise((r) => setTimeout(r, 1000))
+      job = await api.get<Job>(`/jobs/${job.id}`)
+    }
+    if (job.status === 'failed') error.value = job.error
+    await reload()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    scanning.value = false
+  }
+}
+
 async function remove() {
   if (!romset.value) return
   if (!confirm(`Remove "${romset.value.name}" and its game list from romArr? Files on disk are not touched.`)) return
@@ -157,6 +177,9 @@ onMounted(reload)
   <template v-if="romset">
     <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
       <h1 class="h3 mb-0 me-auto">{{ romset.name }}</h1>
+      <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="scanning" @click="scan">
+        {{ scanning ? 'Scanning…' : 'Scan folder' }}
+      </button>
       <button class="btn btn-outline-danger btn-sm" type="button" @click="remove">Remove romset</button>
     </div>
     <div class="small text-body-secondary mb-3">

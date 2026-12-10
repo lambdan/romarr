@@ -6,10 +6,12 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select, update
 
+from romarr.api.jobs import JobOut, job_out
 from romarr.catalog import GameFilter, apply_filter, counts_query, name_matches
 from romarr.dats.importer import get_or_create_system
 from romarr.db import SessionDep
 from romarr.importing.formats import RomsetFormat
+from romarr.jobs import PRIORITY_USER, enqueue
 from romarr.models import DatVersion, Game, Library, Rom, Romset, RomsetKind, StoredFile, System
 from romarr.naming import sanitize_filename, unique_name
 
@@ -271,3 +273,11 @@ async def set_wanted(romset_id: int, body: WantedUpdate, session: SessionDep) ->
     result = await session.execute(stmt.values(wanted=body.wanted))
     await session.commit()
     return {"changed": result.rowcount or 0}
+
+
+@router.post("/{romset_id}/scan", status_code=202)
+async def scan_romset(romset_id: int, session: SessionDep) -> JobOut:
+    """Adopt files put in this romset's folder by hand, and forget files deleted by hand."""
+    await _get_romset(session, romset_id)
+    job = await enqueue(session, "library.scan", {"romset_id": romset_id}, PRIORITY_USER)
+    return job_out(job)
