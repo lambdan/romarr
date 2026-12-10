@@ -55,8 +55,12 @@ class Worker:
         if count:
             log.info("Requeued %d job(s) that were interrupted", count)
         from romarr.importing.recovery import recover_files
+        from romarr.libraries import create_default_library
 
         await recover_files(self._sessionmaker)
+        async with self._sessionmaker() as session:
+            if await create_default_library(session):
+                log.info("Added /roms as the library ROMs")
         return count
 
     async def schedule(self) -> list[str]:

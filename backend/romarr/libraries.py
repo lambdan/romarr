@@ -54,3 +54,29 @@ def _hardlinks_work(path: Path) -> bool:
                 tmp.rmdir()
             except OSError:
                 pass
+
+
+DEFAULT_LIBRARY = Path("/roms")
+FIRST_RUN_KEY = "first_run_library"
+
+
+async def create_default_library(session: Any, path: Path = DEFAULT_LIBRARY) -> bool:
+    """On the very first start, add the compose file's /roms volume as a library so a new
+    install works without a trip to Settings. Only once: deleting it later sticks."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from romarr.models import Library, Setting
+
+    if await session.get(Setting, FIRST_RUN_KEY) is not None:
+        return False
+    session.add(Setting(key=FIRST_RUN_KEY, value={"done": True}))
+    created = False
+    if await session.scalar(select(Library.id).limit(1)) is None and await asyncio.to_thread(
+        path.is_dir
+    ):
+        session.add(Library(name="ROMs", path=str(path)))
+        created = True
+    await session.commit()
+    return created
