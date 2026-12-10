@@ -1,5 +1,7 @@
 """User-facing settings, stored as one JSON document in the settings table."""
 
+from enum import StrEnum
+
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,12 +10,33 @@ from romarr.models import Setting
 SETTINGS_KEY = "app"
 
 
+class AfterImport(StrEnum):
+    LEAVE = "leave"
+    MOVE = "move"
+    DELETE = "delete"
+
+
+class ImportFolder(BaseModel):
+    path: str = Field(min_length=1)
+    # What happens to a file once everything in it is in the library.
+    after: AfterImport = AfterImport.LEAVE
+    move_to: str | None = None  # for "move"; default: <path>/imported
+
+
 class AppSettings(BaseModel):
     # Ignore keys from older versions instead of failing to load.
     model_config = ConfigDict(extra="ignore")
 
     worker_concurrency: int = Field(
         default=2, ge=1, le=16, description="How many background jobs run at the same time."
+    )
+    import_folders: list[ImportFolder] = Field(
+        default_factory=lambda: [ImportFolder(path="/import")],
+        description="Folders checked for new files to import.",
+    )
+    import_scan_minutes: int = Field(default=1, ge=1, le=1440)
+    recycle_bin_days: int = Field(
+        default=7, ge=0, le=365, description="Deleted files are kept this long. 0 keeps them."
     )
 
 

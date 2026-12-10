@@ -8,13 +8,14 @@ handlers must be safe to run again.
 
 import asyncio
 import logging
+import time
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from romarr.db import get_sessionmaker
-from romarr.jobs import JobCancelled, JobContext, get_kind
+from romarr.jobs import PRIORITY_SCHEDULED, JobCancelled, JobContext, all_kinds, get_kind
 from romarr.models import Job, JobStatus
 from romarr.settings import load_settings
 
@@ -30,6 +31,7 @@ class Worker:
         self._sessionmaker = sessionmaker or get_sessionmaker()
         self._poll_seconds = poll_seconds
         self._tasks: set[asyncio.Task[None]] = set()
+        self._last_scheduled: dict[str, float] = {}
 
     @property
     def running(self) -> int:
@@ -52,7 +54,38 @@ class Worker:
         count = result.rowcount or 0
         if count:
             log.info("Requeued %d job(s) that were interrupted", count)
+        from romarr.importing.recovery import recover_files
+
+        await recover_files(self._sessionmaker)
         return count
+
+    async def schedule(self) -> list[str]:
+        """Queue scheduled jobs that are due. Timing is kept in memory, so each runs once
+        soon after start, then every interval. Returns the kinds queued."""
+        queued = []
+        async with self._sessionmaker() as session:
+            settings = await load_settings(session)
+            now = time.monotonic()
+            for kind in all_kinds():
+                if kind.every is None or not (interval := kind.every(settings)):
+                    continue
+                last = self._last_scheduled.get(kind.kind)
+                if last is not None and now - last < interval:
+                    continue
+                active = await session.scalar(
+                    select(Job.id)
+                    .where(
+                        Job.kind == kind.kind,
+                        Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+                    )
+                    .limit(1)
+                )
+                self._last_scheduled[kind.kind] = now
+                if active is None:
+                    session.add(Job(kind=kind.kind, payload={}, priority=PRIORITY_SCHEDULED))
+                    queued.append(kind.kind)
+            await session.commit()
+        return queued
 
     async def claim(self) -> tuple[int, str, dict[str, Any]] | None:
         next_id = (
@@ -114,15 +147,26 @@ class Worker:
         if status == JobStatus.SUCCEEDED:
             values["progress"] = 1.0
         async with self._sessionmaker() as session:
-            await session.execute(update(Job).where(Job.id == job_id).values(**values))
+            if status == JobStatus.SUCCEEDED and result and result.get("quiet"):
+                # A scheduled check that found nothing to do: not worth a row in Activity.
+                await session.execute(delete(Job).where(Job.id == job_id))
+            else:
+                await session.execute(update(Job).where(Job.id == job_id).values(**values))
             await session.commit()
-        log.info("Job %d (%s) %s", job_id, kind, status)
+        log.log(
+            logging.DEBUG if result and result.get("quiet") else logging.INFO,
+            "Job %d (%s) %s",
+            job_id,
+            kind,
+            status,
+        )
 
     async def run(self, stop: asyncio.Event) -> None:
         await self.recover()
         log.info("Worker started")
         while not stop.is_set():
             try:
+                await self.schedule()
                 async with self._sessionmaker() as session:
                     concurrency = (await load_settings(session)).worker_concurrency
                 await self.fill(concurrency)

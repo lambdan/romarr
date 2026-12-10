@@ -33,7 +33,7 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
   put: <T>(path: string, body: unknown) => request<T>('PUT', path, body),
   patch: <T>(path: string, body: unknown) => request<T>('PATCH', path, body),
-  delete: (path: string) => request<void>('DELETE', path),
+  delete: <T = void>(path: string) => request<T>('DELETE', path),
 }
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -74,8 +74,17 @@ export interface Library {
   }
 }
 
+export interface ImportFolder {
+  path: string
+  after: 'leave' | 'move' | 'delete'
+  move_to: string | null
+}
+
 export interface AppSettings {
   worker_concurrency: number
+  import_folders: ImportFolder[]
+  import_scan_minutes: number
+  recycle_bin_days: number
 }
 
 export interface Tool {
@@ -119,10 +128,13 @@ export interface Romset {
   library: Ref
   folder_name: string
   path: string
+  storage_format: StorageFormat
   dat_version: string | null
   dat_imported_at: string | null
   counts: RomsetCounts
 }
+
+export type StorageFormat = 'auto' | 'torrentzip' | 'raw' | 'chd'
 
 export type GameFilter = 'all' | 'owned' | 'missing' | 'unwanted' | 'removed' | 'bios'
 
@@ -131,6 +143,7 @@ export interface GameSummary {
   name: string
   wanted: boolean
   owned: boolean
+  partial: boolean
   dat_status: 'present' | 'removed'
   is_bios: boolean
   countable: boolean
@@ -170,6 +183,66 @@ export interface GameDetail {
   romset: Ref
   system: Ref
   roms: RomEntry[]
+  stored: StoredFileEntry[]
+  missing_rom_ids: number[]
+}
+
+export interface StoredFileEntry {
+  id: number
+  path: string
+  format: 'raw' | 'torrentzip' | 'chd'
+  size: number
+  sha1: string
+  hardlinked: boolean
+  files: string[]
+}
+
+export type ImportResultKind = 'imported' | 'partial' | 'duplicate' | 'unmatched' | 'failed'
+
+export interface ImportEvent {
+  id: number
+  created_at: string
+  job_id: number | null
+  source: string
+  source_path: string
+  name: string
+  size: number | null
+  sha1: string | null
+  result: ImportResultKind
+  message: string | null
+  game: Ref | null
+  romset: Ref | null
+}
+
+export interface ImportHistory {
+  total: number
+  items: ImportEvent[]
+}
+
+export interface UnmatchedSuggestion {
+  game_id: number
+  game_name: string
+  romset_name: string
+  similarity: number
+}
+
+export interface UnmatchedItem {
+  id: number
+  name: string
+  path: string
+  found_in: string | null
+  source: string
+  size: number
+  crc32: string
+  sha1: string
+  status: 'pending' | 'ignored'
+  created_at: string
+  suggestions: UnmatchedSuggestion[]
+}
+
+export interface UnmatchedPage {
+  total: number
+  items: UnmatchedItem[]
 }
 
 export interface SearchHit {
@@ -198,4 +271,29 @@ export async function uploadDat(file: File, libraryId: number | null): Promise<J
     throw new ApiError(res.status, typeof data.detail === 'string' ? data.detail : res.statusText)
   }
   return res.json()
+}
+
+/** Upload files with progress (fetch can't report upload progress). */
+export function uploadFiles(files: File[], onProgress: (fraction: number) => void): Promise<Job> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData()
+    for (const f of files) form.append('files', f, f.name)
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/import/upload')
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total)
+    }
+    xhr.onload = () => {
+      let data: { detail?: unknown } = {}
+      try {
+        data = JSON.parse(xhr.responseText)
+      } catch {
+        /* not JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data as Job)
+      else reject(new ApiError(xhr.status, typeof data.detail === 'string' ? data.detail : xhr.statusText))
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'Upload failed: connection lost'))
+    xhr.send(form)
+  })
 }

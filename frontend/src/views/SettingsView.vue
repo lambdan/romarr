@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, type AppSettings, type Library } from '../api'
+import { api, type AppSettings, type ImportFolder, type Library } from '../api'
 import { formatBytes } from '../format'
 
 const settings = ref<AppSettings | null>(null)
@@ -23,6 +23,14 @@ async function saveSettings() {
   } catch (e) {
     settingsMessage.value = { ok: false, text: (e as Error).message }
   }
+}
+
+function addImportFolder() {
+  settings.value?.import_folders.push({ path: '', after: 'leave', move_to: null } as ImportFolder)
+}
+
+function removeImportFolder(i: number) {
+  settings.value?.import_folders.splice(i, 1)
 }
 
 async function addLibrary() {
@@ -122,21 +130,69 @@ onMounted(async () => {
     </div>
   </section>
 
-  <section v-if="settings" class="card">
-    <div class="card-body">
-      <h2 class="h5">Background jobs</h2>
-      <form class="row g-2 align-items-end" @submit.prevent="saveSettings">
-        <div class="col-12 col-md-4">
-          <label for="concurrency" class="form-label small">Jobs that run at the same time</label>
-          <input id="concurrency" v-model.number="settings.worker_concurrency" type="number" min="1" max="16" class="form-control" />
+  <form v-if="settings" @submit.prevent="saveSettings">
+    <section class="card mb-4">
+      <div class="card-body">
+        <h2 class="h5">Import folders</h2>
+        <p class="text-body-secondary small">
+          Folders romArr checks for new files. Files that match a game are imported; the rest go to the
+          Unmatched queue. A file is only deleted or moved once everything in it is in the library.
+        </p>
+        <div v-for="(folder, i) in settings.import_folders" :key="i" class="row g-2 align-items-end mb-2">
+          <div class="col-12 col-md">
+            <label :for="`if-path-${i}`" class="form-label small">Path inside the container</label>
+            <input :id="`if-path-${i}`" v-model="folder.path" class="form-control font-monospace" placeholder="/import" required />
+          </div>
+          <div class="col-12 col-md-3">
+            <label :for="`if-after-${i}`" class="form-label small">After importing a file</label>
+            <select :id="`if-after-${i}`" v-model="folder.after" class="form-select">
+              <option value="leave">Leave it</option>
+              <option value="move">Move it to a folder</option>
+              <option value="delete">Delete it</option>
+            </select>
+          </div>
+          <div v-if="folder.after === 'move'" class="col-12 col-md-3">
+            <label :for="`if-move-${i}`" class="form-label small">Move to</label>
+            <input :id="`if-move-${i}`" v-model="folder.move_to" class="form-control font-monospace" :placeholder="`${folder.path || '/import'}/imported`" />
+          </div>
+          <div class="col-auto">
+            <button class="btn btn-outline-danger" type="button" :aria-label="`Remove import folder ${folder.path}`" @click="removeImportFolder(i)">Remove</button>
+          </div>
         </div>
-        <div class="col-12 col-md-auto">
-          <button class="btn btn-primary" type="submit">Save</button>
+        <div class="row g-2 align-items-end mt-1">
+          <div class="col-auto">
+            <button class="btn btn-outline-secondary btn-sm" type="button" @click="addImportFolder">+ Add import folder</button>
+          </div>
+          <div class="col-12 col-md-3 ms-md-auto">
+            <label for="scan-minutes" class="form-label small">Check every (minutes)</label>
+            <input id="scan-minutes" v-model.number="settings.import_scan_minutes" type="number" min="1" max="1440" class="form-control" />
+          </div>
         </div>
-        <div v-if="settingsMessage" class="col-12 small" :class="settingsMessage.ok ? 'text-success-emphasis' : 'text-danger-emphasis'">
-          {{ settingsMessage.text }}
+      </div>
+    </section>
+
+    <section class="card mb-4">
+      <div class="card-body">
+        <h2 class="h5">Files and jobs</h2>
+        <div class="row g-3">
+          <div class="col-12 col-md-4">
+            <label for="recycle-days" class="form-label small">Keep deleted files in the recycle bin for (days)</label>
+            <input id="recycle-days" v-model.number="settings.recycle_bin_days" type="number" min="0" max="365" class="form-control" aria-describedby="recycle-help" />
+            <div id="recycle-help" class="form-text">Each library has its own <code>.romarr-recycle</code> folder. 0 keeps files forever.</div>
+          </div>
+          <div class="col-12 col-md-4">
+            <label for="concurrency" class="form-label small">Jobs that run at the same time</label>
+            <input id="concurrency" v-model.number="settings.worker_concurrency" type="number" min="1" max="16" class="form-control" />
+          </div>
         </div>
-      </form>
+      </div>
+    </section>
+
+    <div class="d-flex gap-3 align-items-center">
+      <button class="btn btn-primary" type="submit">Save settings</button>
+      <span v-if="settingsMessage" class="small" :class="settingsMessage.ok ? 'text-success-emphasis' : 'text-danger-emphasis'">
+        {{ settingsMessage.text }}
+      </span>
     </div>
-  </section>
+  </form>
 </template>

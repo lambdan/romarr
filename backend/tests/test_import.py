@@ -1,0 +1,335 @@
+import io
+import os
+import shutil
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+from conftest import run_queued_jobs
+from romfactory import blob, cd_image, cue_for, make_dat
+from sqlalchemy import select
+
+from romarr.db import get_sessionmaker
+from romarr.files import chd
+from romarr.files.ops import RECYCLE_DIR_NAME
+from romarr.importing.pipeline import unmatched_dir
+from romarr.models import FileOp, StoredFile
+
+GBA = "Nintendo - Game Boy Advance"
+ALPHA = blob("alpha")
+BETA = blob("beta", 8192)
+
+
+@pytest.fixture
+async def lib(client, tmp_path) -> Path:
+    root = tmp_path / "roms"
+    root.mkdir()
+    r = await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
+    assert r.status_code == 201, r.text
+    return root
+
+
+async def add_dat(client, data: bytes, library_id: int = 1) -> dict:
+    r = await client.post(
+        "/api/dats", files={"file": ("x.dat", data)}, data={"library_id": str(library_id)}
+    )
+    assert r.status_code == 202, r.text
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded", job
+    return job
+
+
+async def upload(client, *files: tuple[str, bytes]) -> dict:
+    r = await client.post("/api/import/upload", files=[("files", f) for f in files])
+    assert r.status_code == 202, r.text
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded", job
+    return job
+
+
+async def games(client, romset_id: int = 1) -> dict[str, dict]:
+    page = (await client.get(f"/api/romsets/{romset_id}/games")).json()
+    return {g["name"]: g for g in page["items"]}
+
+
+async def test_cart_import_torrentzip_and_duplicate(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    job = await upload(client, ("whatever.gba", ALPHA))
+    assert job["result"]["imported"] == 1 and job["result"]["games"] == 1
+
+    zpath = lib / GBA / "Alpha (USA).zip"
+    with zipfile.ZipFile(zpath) as zf:
+        assert zf.namelist() == ["Alpha (USA).gba"]
+        assert zf.read("Alpha (USA).gba") == ALPHA
+        assert zf.comment.startswith(b"TORRENTZIPPED-")
+    g = (await games(client))["Alpha (USA)"]
+    assert g["owned"] and not g["partial"]
+    counts = (await client.get("/api/romsets/1")).json()["counts"]
+    assert counts["owned"] == 1
+
+    detail = (await client.get(f"/api/games/{g['id']}")).json()
+    assert detail["stored"][0]["format"] == "torrentzip"
+    assert detail["stored"][0]["files"] == ["Alpha (USA).gba"]
+    assert detail["missing_rom_ids"] == []
+
+    again = await upload(client, ("copy.gba", ALPHA))
+    assert again["result"]["duplicates"] == 1 and again["result"]["imported"] == 0
+    history = (await client.get("/api/import/history")).json()
+    assert [e["result"] for e in history["items"]] == ["duplicate", "imported"]
+    assert history["items"][1]["game"]["name"] == "Alpha (USA)"
+    # upload folders are cleaned up
+    assert not any(
+        p.name.startswith("import-") for p in (unmatched_dir().parent / "uploads").iterdir()
+    )
+
+
+async def test_same_rom_in_two_romsets_is_hardlinked(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    await add_dat(client, make_dat("Favourites", {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    await upload(client, ("a.gba", ALPHA))
+    a = lib / GBA / "Alpha (USA).zip"
+    b = lib / "Favourites" / "Alpha (USA).zip"
+    assert a.stat().st_ino == b.stat().st_ino
+    detail = (
+        await client.get(f"/api/games/{(await games(client, 2))['Alpha (USA)']['id']}")
+    ).json()
+    assert detail["stored"][0]["hardlinked"] is True
+
+
+async def test_headered_rom_matches_headerless_dat(client, lib):
+    body = blob("nes-game", 16384)
+    await add_dat(client, make_dat("Nintendo - NES", {"Gamma (USA)": [("Gamma (USA).nes", body)]}))
+    headered = b"NES\x1a" + b"\1" * 12 + body
+    job = await upload(client, ("Gamma.nes", headered))
+    assert job["result"]["imported"] == 1
+    with zipfile.ZipFile(lib / "Nintendo - NES" / "Gamma (USA).zip") as zf:
+        assert zf.read("Gamma (USA).nes") == headered  # stored as dumped, header included
+
+
+async def test_multi_file_game_partial_then_complete(client, lib):
+    files = [("Delta (USA) (Track 1).bin", ALPHA), ("Delta (USA) (Track 2).bin", BETA)]
+    await add_dat(client, make_dat(GBA, {"Delta (USA)": files}))
+
+    first = await upload(client, ("t1.bin", ALPHA))
+    assert first["result"]["partial"] == 1
+    assert (lib / GBA / "Delta (USA)" / "Delta (USA) (Track 1).bin").read_bytes() == ALPHA
+    g = (await games(client))["Delta (USA)"]
+    assert g["partial"] and not g["owned"]
+
+    second = await upload(client, ("t2.bin", BETA))
+    assert second["result"]["imported"] == 1
+    with zipfile.ZipFile(lib / GBA / "Delta (USA).zip") as zf:
+        assert sorted(zf.namelist()) == [n for n, _ in files]
+    assert not (lib / GBA / "Delta (USA)").exists()
+    assert list((lib / RECYCLE_DIR_NAME).rglob("*.bin"))  # partial files went to the recycle bin
+    assert (await games(client))["Delta (USA)"]["owned"]
+
+
+async def test_raw_format_keeps_multi_file_games_in_a_folder(client, lib):
+    files = [("Delta (USA) (Track 1).bin", ALPHA), ("Delta (USA) (Track 2).bin", BETA)]
+    await add_dat(
+        client,
+        make_dat(GBA, {"Delta (USA)": files, "Alpha (USA)": [("Alpha (USA).gba", blob("x"))]}),
+    )
+    r = await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+    assert r.json()["storage_format"] == "raw"
+    await upload(client, ("t1.bin", ALPHA), ("t2.bin", BETA), ("a.gba", blob("x")))
+    assert (lib / GBA / "Delta (USA)" / "Delta (USA) (Track 2).bin").read_bytes() == BETA
+    assert (lib / GBA / "Alpha (USA).gba").read_bytes() == blob("x")
+    assert all(g["owned"] for g in (await games(client)).values())
+
+
+async def test_archive_input_and_unmatched(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("roms/alpha.gba", ALPHA)
+        zf.writestr("roms/my hack.gba", blob("hack"))
+    job = await upload(client, ("pack.zip", buf.getvalue()))
+    assert job["result"]["imported"] == 1 and job["result"]["unmatched"] == 1
+
+    queue = (await client.get("/api/unmatched")).json()
+    assert queue["total"] == 1
+    item = queue["items"][0]
+    assert (
+        item["name"] == "my hack.gba" and item["found_in"] == "Uploaded: pack.zip/roms/my hack.gba"
+    )
+    assert Path(item["path"]).is_relative_to(unmatched_dir())
+
+    # Assign it to a custom romset: it becomes a game there and is imported.
+    rs = await client.post(
+        "/api/romsets", json={"name": "Hacks", "library_id": 1, "system_name": GBA}
+    )
+    r = await client.post(f"/api/unmatched/{item['id']}/assign", json={"romset_id": 1})
+    assert r.status_code == 400  # not a custom romset
+    r = await client.post(
+        f"/api/unmatched/{item['id']}/assign",
+        json={"romset_id": rs.json()["id"], "name": "Alpha Hack"},
+    )
+    assert r.status_code == 202, r.text
+    await run_queued_jobs()
+    with zipfile.ZipFile(lib / "Hacks" / "Alpha Hack.zip") as zf:
+        assert zf.read("Alpha Hack.gba") == blob("hack")
+    assert (await client.get("/api/unmatched")).json()["total"] == 0
+    assert not Path(item["path"]).exists()
+
+
+async def test_unmatched_files_match_after_a_new_dat(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    await upload(client, ("beta.gba", BETA))
+    assert (await client.get("/api/unmatched")).json()["total"] == 1
+    # A new DAT that has it: the queue is checked again automatically.
+    await add_dat(
+        client, make_dat("Nintendo - Game Boy", {"Beta (Japan)": [("Beta (Japan).gb", BETA)]})
+    )
+    assert (await client.get("/api/unmatched")).json()["total"] == 0
+    assert (lib / "Nintendo - Game Boy" / "Beta (Japan).zip").exists()
+
+
+async def test_unmatched_ignore_and_delete(client, lib):
+    await upload(client, ("junk.bin", blob("junk")))
+    item = (await client.get("/api/unmatched")).json()["items"][0]
+    await client.post(f"/api/unmatched/{item['id']}/ignore")
+    assert (await client.get("/api/unmatched")).json()["total"] == 0
+    assert (await client.get("/api/unmatched?status=ignored")).json()["total"] == 1
+    assert (await client.delete(f"/api/unmatched/{item['id']}")).status_code == 204
+    assert not Path(item["path"]).exists()
+
+
+async def test_import_folder_scan_moves_imported_files(client, lib, tmp_path):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    inbox = tmp_path / "import"
+    (inbox / "sub").mkdir(parents=True)
+    settings = (await client.get("/api/settings")).json()
+    settings["import_folders"] = [{"path": str(inbox), "after": "move"}]
+    assert (await client.put("/api/settings", json=settings)).status_code == 200
+
+    rom = inbox / "sub" / "alpha.gba"
+    rom.write_bytes(ALPHA)
+    junk = inbox / "junk.bin"
+    junk.write_bytes(blob("junk"))
+    fresh = inbox / "copying.gba"
+    fresh.write_bytes(BETA)
+    old = time.time() - 120
+    for p in (rom, junk):
+        os.utime(p, (old, old))
+
+    r = await client.post("/api/import/scan")
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded", job
+    assert (lib / GBA / "Alpha (USA).zip").exists()
+    assert (inbox / "imported" / "alpha.gba").exists() and not rom.exists()
+    assert junk.exists()  # unmatched: left where it is, and listed in the queue
+    assert fresh.exists()  # still being written (recently modified): not touched yet
+    unmatched = (await client.get("/api/unmatched")).json()["items"]
+    assert [u["path"] for u in unmatched] == [str(junk)]
+
+    # Nothing new next time: the job removes itself instead of cluttering Activity.
+    r = await client.post("/api/import/scan")
+    await run_queued_jobs()
+    assert (await client.get(f"/api/jobs/{r.json()['id']}")).status_code == 404
+
+
+async def test_delete_game_files_goes_to_recycle_bin(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    await upload(client, ("a.gba", ALPHA))
+    g = (await games(client))["Alpha (USA)"]
+    detail = (await client.delete(f"/api/games/{g['id']}/files")).json()
+    assert detail["owned"] is False and detail["stored"] == []
+    assert not (lib / GBA / "Alpha (USA).zip").exists()
+    assert list((lib / RECYCLE_DIR_NAME).rglob("Alpha (USA).zip"))
+
+
+async def test_dat_update_with_new_checksum_unowns_game(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    await upload(client, ("a.gba", ALPHA))
+    assert (await games(client))["Alpha (USA)"]["owned"]
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", BETA)]}, version="2"))
+    assert not (await games(client))["Alpha (USA)"]["owned"]
+
+
+async def test_interrupted_placement_is_recovered(client, lib):
+    from romarr.files.hashing import sha1_file
+    from romarr.importing.recovery import recover_files
+
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    final = lib / GBA / "Alpha (USA).gba"
+    final.parent.mkdir()
+    final.write_bytes(ALPHA)  # renamed into place, but romArr stopped before recording it
+    temp = lib / ".romarr-tmp" / "leftover.zip"
+    temp.parent.mkdir()
+    temp.write_bytes(b"half written")
+    data = {"game_id": 1, "format": "raw", "sha1": sha1_file(final), "contents": [
+        {"name": "Alpha (USA).gba", "size": len(ALPHA), "sha1": sha1_file(final)}
+    ], "sheets": None}  # fmt: skip
+    async with get_sessionmaker()() as session:
+        session.add(
+            FileOp(
+                payload={
+                    "library_id": 1,
+                    "rel": f"{GBA}/Alpha (USA).gba",
+                    "temp": None,
+                    "data": data,
+                }
+            )
+        )
+        session.add(
+            FileOp(
+                payload={
+                    "library_id": 1,
+                    "rel": f"{GBA}/Other.zip",
+                    "temp": str(temp),
+                    "data": data,
+                }
+            )
+        )
+        await session.commit()
+    await recover_files(get_sessionmaker())
+    assert not temp.exists()
+    async with get_sessionmaker()() as session:
+        assert [s.path for s in await session.scalars(select(StoredFile))] == [
+            f"{GBA}/Alpha (USA).gba"
+        ]
+        assert {op.state for op in await session.scalars(select(FileOp))} == {"done", "rolled_back"}
+    assert (await games(client))["Alpha (USA)"]["owned"]
+
+
+async def test_scheduler_queues_due_jobs_once(client, lib):
+    from romarr.worker import Worker
+
+    worker = Worker()
+    first = await worker.schedule()
+    assert "import.scan_folders" in first and "library.empty_recycle_bin" in first
+    assert await worker.schedule() == []  # not due again yet
+
+
+@pytest.mark.skipif(not chd.available(), reason="needs chdman")
+async def test_cd_game_to_chd_and_back(client, lib):
+    image = cd_image("cd")
+    cue = cue_for("Epsilon (USA).bin")
+    dat = make_dat(
+        "Sony - PlayStation",
+        {"Epsilon (USA)": [("Epsilon (USA).cue", cue), ("Epsilon (USA).bin", image)]},
+    )
+    await add_dat(client, dat)
+    job = await upload(client, ("Epsilon (USA).cue", cue), ("Epsilon (USA).bin", image))
+    assert job["result"]["imported"] == 2
+    chd_path = lib / "Sony - PlayStation" / "Epsilon (USA).chd"
+    assert chd_path.exists()
+    g = (await games(client))["Epsilon (USA)"]
+    assert g["owned"]
+    async with get_sessionmaker()() as session:
+        stored = await session.scalar(select(StoredFile))
+        assert stored.format == "chd" and stored.sheets == {"Epsilon (USA).cue": cue.decode()}
+
+    # Importing the CHD itself (eg from another collection) is recognised by its tracks.
+    copy = lib.parent / "copy.chd"
+    shutil.copy(chd_path, copy)
+    await client.delete(f"/api/games/{g['id']}/files")
+    job = await upload(client, ("Epsilon.chd", copy.read_bytes()))
+    assert job["result"]["imported"] >= 1, job
+    assert (await games(client))["Epsilon (USA)"]["owned"]

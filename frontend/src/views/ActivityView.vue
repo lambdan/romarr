@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, type Job, type JobKind, type JobStatus } from '../api'
+import ImportHistory from '../components/ImportHistory.vue'
 import { formatDuration, formatTime } from '../format'
 import { usePolling } from '../polling'
 
@@ -123,4 +124,8 @@ usePolling(load, 2000)
       </tbody>
     </table>
   </div>
+
+  <h2 class="h5 mt-4">Import history</h2>
+  <p class="small text-body-secondary">Every file romArr has looked at, and what became of it.</p>
+  <ImportHistory :limit="100" />
 </template>

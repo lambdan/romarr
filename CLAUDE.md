@@ -102,6 +102,15 @@ Private repo to start. Maybe public later.
 
 ## Import & matching
 
+- Implemented in M2 (details decided while building):
+    - Storage format "auto" per romset: CHD for games with a `.cue`/`.gdi` and for PS2 `.iso`; raw for PS3, Xbox 360, Wii U, and GameCube/Wii (until RVZ); TorrentZip otherwise. TorrentZip falls back to raw near 4 GiB (no ZIP64 yet). Changing a romset's format applies to new imports; repacking existing games is M5.
+    - A partially owned multi-file game is stored raw in `<romset>/<Game>/` until its last file arrives. Then it is packed into the romset's format and the partial files go to the recycle bin.
+    - A CHD built from bin/cue keeps the original cue text in the DB. An imported CHD whose tracks match is kept as it is; a CHD counts as having the game's `.cue`/`.gdi`.
+    - Imports run one at a time (a per-process lock), so two jobs never place the same game.
+    - Unmatched files from uploads and archives move to `/config/unmatched`. Loose files in an import folder stay where they are and are only referenced.
+    - Import folders default to `/import`, leaving files in place. A file is skipped once it has a history row with the same path, size and mtime.
+    - Scheduled checks that find nothing delete their own job row, so Activity isn't flooded.
+
 - Hash CRC32, MD5, SHA-1 and SHA-256 in one read pass. Cache checksums by (path, size, mtime) so rescans don't hash everything again.
 - Match on SHA-1, then MD5, then CRC32 + size (some DATs only have CRC).
 - Archives are read with `7zz` (zip, 7z, rar). Pre-match using the CRC32 + size in archive listings before extracting anything. Limit nesting depth, never follow symlinks out of the scanned folder, reject entries with `..` paths. A source archive is only deleted if every file in it was imported or is already owned.
@@ -162,7 +171,7 @@ Notes:
 
 - M0 (done): Skeleton. Compose (app + Postgres), FastAPI, migrations, job worker, Vue shell, settings, `PUID`/`PGID`, `/config`, logs, amd64 + arm64 image.
 - M1 (done): Systems, DAT import (Logiqx, clrmamepro, daily pack), romsets, wanted toggles, overview, search, game detail.
-- M2: Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
+- M2 (done): Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
 - M3: Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
 - M4: Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
 - M5: Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.

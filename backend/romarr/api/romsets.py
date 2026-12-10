@@ -9,7 +9,8 @@ from sqlalchemy import func, select, update
 from romarr.catalog import GameFilter, apply_filter, counts_query, name_matches
 from romarr.dats.importer import get_or_create_system
 from romarr.db import SessionDep
-from romarr.models import DatVersion, Game, Library, Rom, Romset, RomsetKind, System
+from romarr.importing.formats import RomsetFormat
+from romarr.models import DatVersion, Game, Library, Rom, Romset, RomsetKind, StoredFile, System
 from romarr.naming import sanitize_filename, unique_name
 
 router = APIRouter(prefix="/api/romsets", tags=["romsets"])
@@ -39,6 +40,7 @@ class RomsetOut(BaseModel):
     library: Ref
     folder_name: str
     path: str
+    storage_format: str
     dat_version: str | None
     dat_imported_at: datetime | None
     counts: RomsetCounts
@@ -49,6 +51,7 @@ class GameSummary(BaseModel):
     name: str
     wanted: bool
     owned: bool
+    partial: bool  # some files present, not all
     dat_status: str
     is_bios: bool
     countable: bool
@@ -117,6 +120,7 @@ async def _romset_out(session: SessionDep, romsets: list[Romset]) -> list[Romset
                 library=Ref(id=r.library.id, name=r.library.name),
                 folder_name=r.folder_name,
                 path=str(PurePosixPath(r.library.path) / r.folder_name),
+                storage_format=r.storage_format,
                 dat_version=v.version if v else None,
                 dat_imported_at=v.imported_at if v else None,
                 counts=RomsetCounts(
@@ -175,6 +179,24 @@ async def get_romset(romset_id: int, session: SessionDep) -> RomsetOut:
     return (await _romset_out(session, [await _get_romset(session, romset_id)]))[0]
 
 
+class RomsetPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=300)
+    storage_format: RomsetFormat | None = None
+
+
+@router.patch("/{romset_id}")
+async def patch_romset(romset_id: int, body: RomsetPatch, session: SessionDep) -> RomsetOut:
+    """Rename, or change how newly imported games are stored. Games already in the library
+    keep their format until a repack (planned)."""
+    romset = await _get_romset(session, romset_id)
+    if body.name is not None:
+        romset.name = body.name.strip()
+    if body.storage_format is not None:
+        romset.storage_format = body.storage_format
+    await session.commit()
+    return (await _romset_out(session, [romset]))[0]
+
+
 @router.delete("/{romset_id}", status_code=204)
 async def delete_romset(romset_id: int, session: SessionDep) -> Response:
     """Removes the romset and its games from romArr. Files on disk are not touched."""
@@ -208,6 +230,10 @@ async def list_games(
             page,
             func.count(Rom.id).label("rom_count"),
             func.sum(Rom.size).label("size"),
+            select(func.count(StoredFile.id))
+            .where(StoredFile.game_id == page.c.id)
+            .scalar_subquery()
+            .label("stored_count"),
         )
         .outerjoin(Rom, Rom.game_id == page.c.id)
         .group_by(*page.c)
@@ -219,6 +245,7 @@ async def list_games(
             name=row.name,
             wanted=row.wanted,
             owned=row.owned,
+            partial=not row.owned and row.stored_count > 0,
             dat_status=row.dat_status,
             is_bios=row.is_bios,
             countable=row.countable,

@@ -18,6 +18,18 @@ async function load() {
   }
 }
 
+const formatNames: Record<string, string> = { raw: 'Uncompressed', torrentzip: 'TorrentZip', chd: 'CHD' }
+
+async function deleteFiles() {
+  if (!game.value) return
+  if (!confirm(`Move the files of "${game.value.name}" to the recycle bin?`)) return
+  try {
+    game.value = await api.delete<GameDetail>(`/games/${gameId.value}/files`)
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+
 async function setWanted(wanted: boolean) {
   try {
     game.value = await api.patch<GameDetail>(`/games/${gameId.value}`, { wanted })
@@ -40,6 +52,7 @@ onMounted(load)
 
     <div class="d-flex flex-wrap gap-2 mb-3">
       <span v-if="game.owned" class="badge text-bg-success">Owned</span>
+      <span v-else-if="game.stored.length" class="badge text-bg-info">Partly owned</span>
       <span v-else-if="game.countable && game.wanted && game.dat_status === 'present'" class="badge text-bg-warning">Missing</span>
       <span v-if="game.dat_status === 'removed'" class="badge text-bg-secondary">No longer in DAT</span>
       <span v-if="game.is_bios" class="badge text-bg-secondary">BIOS</span>
@@ -76,6 +89,24 @@ onMounted(load)
       </template>
     </dl>
 
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+      <h2 class="h5 mb-0 me-auto">On disk</h2>
+      <button v-if="game.stored.length" class="btn btn-sm btn-outline-danger" type="button" @click="deleteFiles">Delete files</button>
+    </div>
+    <p v-if="!game.stored.length" class="text-body-secondary small">
+      Not in the library. <RouterLink to="/import">Import</RouterLink> it to add it.
+    </p>
+    <ul v-else class="list-group mb-4">
+      <li v-for="s in game.stored" :key="s.id" class="list-group-item">
+        <div class="font-monospace text-break">{{ s.path }}</div>
+        <div class="small text-body-secondary">
+          {{ formatNames[s.format] ?? s.format }} · {{ formatBytes(s.size) }}
+          <template v-if="s.hardlinked"> · hardlinked (shared with another romset)</template>
+          <template v-if="s.files.length > 1"> · {{ s.files.length }} files inside</template>
+        </div>
+      </li>
+    </ul>
+
     <h2 class="h5">Files in this game</h2>
     <div class="table-responsive">
       <table class="table align-middle">
@@ -96,8 +127,9 @@ onMounted(load)
             <td class="font-monospace text-body-secondary text-break">{{ r.sha1 ?? r.md5 ?? '—' }}</td>
             <td>
               <span v-if="r.status === 'nodump'" class="text-body-secondary">Not dumped</span>
-              <span v-else-if="r.status === 'baddump'" class="text-warning">Known bad dump</span>
-              <span v-else class="text-body-secondary">—</span>
+              <span v-else-if="game.missing_rom_ids.includes(r.id)" class="text-warning">Missing</span>
+              <span v-else class="text-success-emphasis">Have</span>
+              <span v-if="r.status === 'baddump'" class="text-warning"> · known bad dump</span>
             </td>
           </tr>
         </tbody>

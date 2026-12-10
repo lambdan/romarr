@@ -4,13 +4,27 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
 from romarr import __version__
-from romarr.api import dats, games, jobs, libraries, romsets, search, settings, system, systems
+from romarr.api import (
+    dats,
+    games,
+    imports,
+    jobs,
+    libraries,
+    romsets,
+    search,
+    settings,
+    system,
+    systems,
+    unmatched,
+)
 from romarr.config import get_config
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="romArr", version=__version__)
-    for module in (system, settings, libraries, jobs, dats, systems, romsets, games, search):
+    for module in (
+        system, settings, libraries, jobs, dats, systems, romsets, games, search, imports, unmatched
+    ):  # fmt: skip
         app.include_router(module.router)
 
     static_dir = get_config().static_dir

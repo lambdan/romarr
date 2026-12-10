@@ -7,10 +7,14 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import exists, select
+
 from romarr.dats.importer import DatImportError, import_dat
 from romarr.dats.parser import DatParseError, parse_dat
 from romarr.dats.storage import store_dat
+from romarr.jobs.queue import PRIORITY_USER, enqueue
 from romarr.jobs.registry import JobContext, job_kind
+from romarr.models import UnmatchedFile, UnmatchedStatus
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +62,8 @@ async def import_dat_job(ctx: JobContext) -> dict[str, Any]:
             log.warning("Could not import %s: %s", name, exc)
 
     await asyncio.to_thread(upload.unlink, missing_ok=True)
+    if imported:
+        await _rematch_unmatched(ctx)
     if not imported:
         raise DatImportError("; ".join(f"{e['file']}: {e['error']}" for e in errors))
     summary = ", ".join(
@@ -69,3 +75,13 @@ async def import_dat_job(ctx: JobContext) -> dict[str, Any]:
         summary += f"; {len(errors)} failed"
     await ctx.progress(1.0, summary)
     return {"imported": imported, "errors": errors}
+
+
+async def _rematch_unmatched(ctx: JobContext) -> None:
+    """New or changed games may match files waiting in the Unmatched queue."""
+    async with ctx.session() as session:
+        waiting = await session.scalar(
+            select(exists().where(UnmatchedFile.status == UnmatchedStatus.PENDING))
+        )
+        if waiting:
+            await enqueue(session, "unmatched.rematch", {}, PRIORITY_USER)

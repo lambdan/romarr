@@ -20,7 +20,7 @@ class JobContext:
     ) -> None:
         self.job_id = job_id
         self.payload = payload
-        self._sessionmaker = sessionmaker
+        self.sessionmaker = sessionmaker
 
     async def progress(self, fraction: float | None = None, message: str | None = None) -> None:
         """Report progress (0..1) and/or a status message. Raises JobCancelled if cancelled.
@@ -32,7 +32,7 @@ class JobContext:
             values["progress"] = max(0.0, min(1.0, fraction))
         if message is not None:
             values["message"] = message
-        async with self._sessionmaker() as session:
+        async with self.sessionmaker() as session:
             if values:
                 stmt = (
                     update(Job)
@@ -49,7 +49,7 @@ class JobContext:
 
     def session(self) -> AsyncSession:
         """A new database session for the job's own queries."""
-        return self._sessionmaker()
+        return self.sessionmaker()
 
     async def check_cancelled(self) -> None:
         await self.progress()
@@ -65,16 +65,22 @@ class JobKind:
     handler: Handler
     # Whether the UI/API may start this job directly (vs. only internal code).
     user_startable: bool
+    # For scheduled jobs: seconds between runs, from the settings (None or 0: don't run).
+    every: Callable[[Any], float | None] | None = None
 
 
 _registry: dict[str, JobKind] = {}
 
 
 def job_kind(
-    kind: str, title: str, *, user_startable: bool = False
+    kind: str,
+    title: str,
+    *,
+    user_startable: bool = False,
+    every: Callable[[Any], float | None] | None = None,
 ) -> Callable[[Handler], Handler]:
     def decorator(fn: Handler) -> Handler:
-        _registry[kind] = JobKind(kind, title, fn, user_startable)
+        _registry[kind] = JobKind(kind, title, fn, user_startable, every)
         return fn
 
     return decorator
