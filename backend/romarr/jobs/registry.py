@@ -47,6 +47,10 @@ class JobContext:
         if cancel_requested:
             raise JobCancelled()
 
+    def session(self) -> AsyncSession:
+        """A new database session for the job's own queries."""
+        return self._sessionmaker()
+
     async def check_cancelled(self) -> None:
         await self.progress()
 

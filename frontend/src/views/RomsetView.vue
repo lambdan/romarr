@@ -1,0 +1,241 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { api, type GameFilter, type GamePage, type Romset } from '../api'
+import RomsetProgress from '../components/RomsetProgress.vue'
+import { debounce } from '../debounce'
+import { formatBytes, formatTime } from '../format'
+
+const PAGE_SIZE = 100
+
+const route = useRoute()
+const router = useRouter()
+const romsetId = computed(() => Number(route.params.id))
+
+const romset = ref<Romset | null>(null)
+const page = ref<GamePage | null>(null)
+const error = ref<string | null>(null)
+const filter = ref<GameFilter>('all')
+const query = ref('')
+const offset = ref(0)
+const selected = ref(new Set<number>())
+const busy = ref(false)
+
+const filters = computed(() => {
+  const c = romset.value?.counts
+  return [
+    { key: 'all' as const, label: 'All', count: null },
+    { key: 'missing' as const, label: 'Missing', count: c?.missing },
+    { key: 'owned' as const, label: 'Owned', count: c?.owned },
+    { key: 'unwanted' as const, label: 'Not wanted', count: c?.unwanted },
+    { key: 'removed' as const, label: 'No longer in DAT', count: c?.removed },
+    { key: 'bios' as const, label: 'BIOS', count: c?.bios },
+  ].filter((f) => !['removed', 'bios'].includes(f.key) || (f.count ?? 0) > 0 || f.key === filter.value)
+})
+const allOnPageSelected = computed(
+  () => !!page.value?.items.length && page.value.items.every((g) => selected.value.has(g.id)),
+)
+const percent = computed(() => {
+  const c = romset.value?.counts
+  return c && c.wanted ? Math.floor((c.owned / c.wanted) * 100) : 0
+})
+
+async function loadRomset() {
+  romset.value = await api.get<Romset>(`/romsets/${romsetId.value}`)
+}
+
+async function loadGames() {
+  const params = new URLSearchParams({
+    filter: filter.value,
+    limit: String(PAGE_SIZE),
+    offset: String(offset.value),
+  })
+  if (query.value.trim()) params.set('q', query.value.trim())
+  page.value = await api.get<GamePage>(`/romsets/${romsetId.value}/games?${params}`)
+}
+
+async function reload() {
+  try {
+    await Promise.all([loadRomset(), loadGames()])
+    error.value = null
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+
+const searchChanged = debounce(() => {
+  offset.value = 0
+  selected.value = new Set()
+  loadGames().catch((e) => (error.value = e.message))
+}, 250)
+
+function setFilter(f: GameFilter) {
+  filter.value = f
+  offset.value = 0
+  selected.value = new Set()
+  loadGames().catch((e) => (error.value = e.message))
+}
+
+function go(delta: number) {
+  offset.value = Math.max(0, offset.value + delta * PAGE_SIZE)
+  loadGames().catch((e) => (error.value = e.message))
+}
+
+function toggle(id: number) {
+  const s = new Set(selected.value)
+  if (s.has(id)) s.delete(id)
+  else s.add(id)
+  selected.value = s
+}
+
+function toggleAll() {
+  const s = new Set(selected.value)
+  for (const g of page.value?.items ?? []) {
+    if (allOnPageSelected.value) s.delete(g.id)
+    else s.add(g.id)
+  }
+  selected.value = s
+}
+
+async function setWanted(wanted: boolean, scope: 'selected' | 'matching') {
+  busy.value = true
+  try {
+    const body =
+      scope === 'selected'
+        ? { wanted, game_ids: [...selected.value] }
+        : { wanted, filter: filter.value, q: query.value.trim() || null }
+    await api.post(`/romsets/${romsetId.value}/wanted`, body)
+    selected.value = new Set()
+    await reload()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function remove() {
+  if (!romset.value) return
+  if (!confirm(`Remove "${romset.value.name}" and its game list from romArr? Files on disk are not touched.`)) return
+  try {
+    await api.delete(`/romsets/${romsetId.value}`)
+    router.push('/')
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+
+watch(romsetId, () => {
+  filter.value = 'all'
+  query.value = ''
+  offset.value = 0
+  reload()
+})
+onMounted(reload)
+</script>
+
+<template>
+  <div class="mb-1 small"><RouterLink to="/">Overview</RouterLink> / {{ romset?.name ?? '…' }}</div>
+  <div v-if="error" class="alert alert-danger">{{ error }}</div>
+
+  <template v-if="romset">
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+      <h1 class="h3 mb-0 me-auto">{{ romset.name }}</h1>
+      <button class="btn btn-outline-danger btn-sm" type="button" @click="remove">Remove romset</button>
+    </div>
+    <div class="small text-body-secondary mb-3">
+      {{ romset.source }}<template v-if="romset.dat_version"> DAT {{ romset.dat_version }}</template>
+      <template v-if="romset.dat_imported_at"> · imported {{ formatTime(romset.dat_imported_at) }}</template>
+      · <span class="font-monospace">{{ romset.path }}</span>
+    </div>
+    <RomsetProgress :counts="romset.counts" :height="10" />
+    <div class="small text-body-secondary mt-1 mb-3">
+      {{ romset.counts.owned.toLocaleString() }} of {{ romset.counts.wanted.toLocaleString() }} wanted games owned
+      ({{ percent }}%) · {{ romset.counts.missing.toLocaleString() }} missing
+      <template v-if="romset.counts.unwanted"> · {{ romset.counts.unwanted.toLocaleString() }} not wanted</template>
+    </div>
+
+    <div class="d-flex flex-wrap gap-2 mb-3">
+      <label for="game-search" class="visually-hidden">Filter games</label>
+      <input
+        id="game-search"
+        v-model="query"
+        class="form-control"
+        style="flex: 1 1 240px"
+        placeholder="Filter by name…"
+        @input="searchChanged"
+      />
+      <div class="btn-group flex-wrap" role="group" aria-label="Show">
+        <button
+          v-for="f in filters"
+          :key="f.key"
+          type="button"
+          class="btn"
+          :class="filter === f.key ? 'btn-secondary' : 'btn-outline-secondary'"
+          :aria-pressed="filter === f.key"
+          @click="setFilter(f.key)"
+        >
+          {{ f.label }}<span v-if="f.count != null" class="ms-1 opacity-75">{{ f.count.toLocaleString() }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="page" class="d-flex flex-wrap gap-2 align-items-center mb-2 small">
+      <span class="me-auto text-body-secondary">
+        {{ page.total.toLocaleString() }} games<template v-if="selected.size"> · {{ selected.size }} selected</template>
+      </span>
+      <template v-if="selected.size">
+        <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="busy" @click="setWanted(true, 'selected')">Mark wanted</button>
+        <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="busy" @click="setWanted(false, 'selected')">Mark not wanted</button>
+      </template>
+      <template v-else-if="query.trim() && page.total">
+        <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="busy" @click="setWanted(true, 'matching')">Mark all {{ page.total }} wanted</button>
+        <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="busy" @click="setWanted(false, 'matching')">Mark all {{ page.total }} not wanted</button>
+      </template>
+    </div>
+
+    <div v-if="page" class="table-responsive">
+      <table class="table table-hover align-middle">
+        <thead>
+          <tr>
+            <th scope="col" style="width: 2.5rem">
+              <input class="form-check-input" type="checkbox" :checked="allOnPageSelected" aria-label="Select all on this page" @change="toggleAll" />
+            </th>
+            <th scope="col">Title</th>
+            <th scope="col" class="text-end">Size</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="g in page.items" :key="g.id">
+            <td>
+              <input class="form-check-input" type="checkbox" :checked="selected.has(g.id)" :aria-label="`Select ${g.name}`" @change="toggle(g.id)" />
+            </td>
+            <th scope="row" class="fw-medium">
+              <RouterLink :to="`/games/${g.id}`">{{ g.name }}</RouterLink>
+              <span v-if="g.rom_count > 1" class="small text-body-secondary fw-normal"> · {{ g.rom_count }} files</span>
+            </th>
+            <td class="text-end text-body-secondary text-nowrap">{{ formatBytes(g.size) }}</td>
+            <td class="text-nowrap">
+              <span v-if="g.dat_status === 'removed'" class="text-body-secondary">No longer in DAT</span>
+              <span v-else-if="g.owned" class="text-success-emphasis fw-semibold">Owned</span>
+              <span v-else-if="g.is_bios" class="text-body-secondary">BIOS</span>
+              <span v-else-if="!g.countable" class="text-body-secondary">Not dumped</span>
+              <span v-else-if="!g.wanted" class="text-body-secondary">Not wanted</span>
+              <span v-else class="text-warning fw-semibold">Missing</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!page.items.length" class="text-body-secondary">No games match.</p>
+    </div>
+
+    <nav v-if="page && page.total > PAGE_SIZE" class="d-flex gap-2 align-items-center" aria-label="Pages">
+      <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="offset === 0" @click="go(-1)">Previous</button>
+      <span class="small text-body-secondary">
+        {{ offset + 1 }}–{{ Math.min(offset + PAGE_SIZE, page.total) }} of {{ page.total.toLocaleString() }}
+      </span>
+      <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="offset + PAGE_SIZE >= page.total" @click="go(1)">Next</button>
+    </nav>
+  </template>
+</template>

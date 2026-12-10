@@ -53,7 +53,11 @@ def database() -> None:
 @pytest.fixture(autouse=True)
 async def clean_tables(database: None) -> None:
     async with get_engine().begin() as conn:
-        await conn.execute(text("TRUNCATE jobs, libraries, settings RESTART IDENTITY"))
+        await conn.execute(
+            text(
+                "TRUNCATE jobs, libraries, settings, systems, romsets, dat_versions, games, roms RESTART IDENTITY CASCADE"
+            )
+        )
 
 
 @pytest.fixture
@@ -61,3 +65,12 @@ async def client() -> httpx.AsyncClient:
     transport = httpx.ASGITransport(app=create_app())
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+
+
+async def run_queued_jobs() -> None:
+    """Run every queued job to completion in the current task (no background worker)."""
+    from romarr.worker import Worker
+
+    worker = Worker()
+    while (claimed := await worker.claim()) is not None:
+        await worker.execute(*claimed)
