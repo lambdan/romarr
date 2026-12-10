@@ -38,6 +38,7 @@ Private repo to start. Maybe public later.
 - Download button. Entire romset or single file, or multiple (checkboxes). 
     - When downloading a romset, have option to decide structure (eg all in one folder, zipped or not, 7z or not, alphabetically, alphabetically and zipped, 1game1rom (1g1r), max 250 files in one folder, Analogue Pocket openFPGA structure, etc.)
         - (Would be really useful for phones etc where you might have limited storage, or if you're using an older Everdrive (file count limit in folder))
+    - Option to choose file naming convention: No-Intro (eg `Super Mario Bros. (World).nes`) or GoodSet/GoodTools (eg `Super Mario Bros. (W) [!].nes`)
 
 # Considerations
 
@@ -47,3 +48,12 @@ Private repo to start. Maybe public later.
 
 - pupdate (Analogue Pocket organization) - https://github.com/mattpannella/pupdate
 - 1g1r organizers https://github.com/topics/1g1r
+
+# Decisions
+
+- Stack: Python (FastAPI) backend + background worker (jobs queued in Postgres), Vue 3 + Bootstrap 5 frontend, served from one app container. Postgres in docker compose.
+- Files on disk must be human-accessible even when romArr is not running: readable folder/file names (eg `<library>/<romset>/<Game Name>.zip`), no opaque hash-named blobs.
+- Compression is optional, configurable per romset (eg zip for carts, CHD for discs, or raw/uncompressed).
+- One library per romset (like Sonarr: a series lives in one root folder).
+- The same ROM can appear in multiple romsets. The romset folders are the source of truth; shared files are hardlinked between romset folders when they are on the same volume, otherwise copied (same as Sonarr). The DB file table tracks each placement and which physical file (inode) it shares.
+    - A hardlink requires identical bytes, so a ROM stored zipped in one romset and raw in another is two separate files.
