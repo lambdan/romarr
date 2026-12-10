@@ -421,3 +421,12 @@ export async function uploadPatch(file: File): Promise<RomPatch> {
   if (!res.ok) throw new ApiError(res.status, typeof data.detail === 'string' ? data.detail : res.statusText)
   return data
 }
+
+export interface SyncProfile {
+  id: number
+  name: string
+  source: ExportSource
+  options: ExportOptions
+  last_synced_at: string | null
+  created_at: string
+}

@@ -61,7 +61,7 @@ async def clean_tables(database: None) -> None:
     async with get_engine().begin() as conn:
         await conn.execute(
             text(
-                "TRUNCATE jobs, libraries, settings, systems, romsets, dat_versions, games, roms, hash_cache, stored_files, file_ops, import_events, unmatched_files, stats, collections, collection_games, patches RESTART IDENTITY CASCADE"
+                "TRUNCATE jobs, libraries, settings, systems, romsets, dat_versions, games, roms, hash_cache, stored_files, file_ops, import_events, unmatched_files, stats, collections, collection_games, patches, sync_profiles RESTART IDENTITY CASCADE"
             )
         )
 

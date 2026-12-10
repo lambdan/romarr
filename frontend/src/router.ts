@@ -14,6 +14,7 @@ export const router = createRouter({
     { path: '/collections', component: () => import('./views/CollectionsView.vue'), meta: { title: 'Collections', nav: '/collections' } },
     { path: '/collections/:id(\\d+)', component: () => import('./views/CollectionView.vue'), meta: { title: 'Collection', nav: '/collections' } },
     { path: '/export', component: () => import('./views/ExportView.vue'), meta: { title: 'Export', nav: '/export' } },
+    { path: '/sync', component: () => import('./views/SyncView.vue'), meta: { title: 'Sync', nav: '/sync' } },
     { path: '/stats', component: () => import('./views/StatsView.vue'), meta: { title: 'Stats', nav: '/stats' } },
     { path: '/activity', component: () => import('./views/ActivityView.vue'), meta: { title: 'Activity', nav: '/activity' } },
     { path: '/settings', component: () => import('./views/SettingsView.vue'), meta: { title: 'Settings', nav: '/settings' } },
