@@ -3,10 +3,14 @@ import { createRouter, createWebHistory } from 'vue-router'
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', component: () => import('./views/OverviewView.vue'), meta: { title: 'Overview' } },
-    { path: '/activity', component: () => import('./views/ActivityView.vue'), meta: { title: 'Activity' } },
-    { path: '/settings', component: () => import('./views/SettingsView.vue'), meta: { title: 'Settings' } },
-    { path: '/system', component: () => import('./views/SystemView.vue'), meta: { title: 'System' } },
+    { path: '/', component: () => import('./views/OverviewView.vue'), meta: { title: 'Overview', nav: '/' } },
+    { path: '/romsets/add', component: () => import('./views/AddRomsetView.vue'), meta: { title: 'Add romset', nav: '/' } },
+    { path: '/romsets/:id(\\d+)', component: () => import('./views/RomsetView.vue'), meta: { title: 'Romset', nav: '/' } },
+    { path: '/games/:id(\\d+)', component: () => import('./views/GameView.vue'), meta: { title: 'Game', nav: '/' } },
+    { path: '/search', component: () => import('./views/SearchView.vue'), meta: { title: 'Search' } },
+    { path: '/activity', component: () => import('./views/ActivityView.vue'), meta: { title: 'Activity', nav: '/activity' } },
+    { path: '/settings', component: () => import('./views/SettingsView.vue'), meta: { title: 'Settings', nav: '/settings' } },
+    { path: '/system', component: () => import('./views/SystemView.vue'), meta: { title: 'System', nav: '/system' } },
     { path: '/:pathMatch(.*)*', component: () => import('./views/NotFoundView.vue'), meta: { title: 'Not found' } },
   ],
 })

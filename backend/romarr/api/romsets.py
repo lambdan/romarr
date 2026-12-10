@@ -1,0 +1,246 @@
+from datetime import datetime
+from pathlib import PurePosixPath
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import func, select, update
+
+from romarr.catalog import GameFilter, apply_filter, counts_query, name_matches
+from romarr.dats.importer import get_or_create_system
+from romarr.db import SessionDep
+from romarr.models import DatVersion, Game, Library, Rom, Romset, RomsetKind, System
+from romarr.naming import sanitize_filename, unique_name
+
+router = APIRouter(prefix="/api/romsets", tags=["romsets"])
+
+
+class Ref(BaseModel):
+    id: int
+    name: str
+
+
+class RomsetCounts(BaseModel):
+    total: int = 0
+    wanted: int = 0
+    owned: int = 0
+    missing: int = 0
+    unwanted: int = 0
+    removed: int = 0
+    bios: int = 0
+
+
+class RomsetOut(BaseModel):
+    id: int
+    name: str
+    kind: str
+    source: str
+    system: Ref
+    library: Ref
+    folder_name: str
+    path: str
+    dat_version: str | None
+    dat_imported_at: datetime | None
+    counts: RomsetCounts
+
+
+class GameSummary(BaseModel):
+    id: int
+    name: str
+    wanted: bool
+    owned: bool
+    dat_status: str
+    is_bios: bool
+    countable: bool
+    clone_of: str | None
+    rom_count: int
+    size: int | None
+
+
+class GamePage(BaseModel):
+    total: int
+    items: list[GameSummary]
+
+
+class CustomRomsetCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=300)
+    library_id: int
+    system_id: int | None = None
+    system_name: str | None = Field(default=None, max_length=300)
+
+    @model_validator(mode="after")
+    def _one_system(self) -> "CustomRomsetCreate":
+        if (self.system_id is None) == (not self.system_name):
+            raise ValueError("Give either system_id or system_name")
+        return self
+
+
+class WantedUpdate(BaseModel):
+    wanted: bool
+    # Either explicit games, or every game matching a filter + search (eg all "FIFA" games).
+    game_ids: list[int] | None = None
+    filter: GameFilter | None = None
+    q: str | None = None
+
+
+async def _romset_out(session: SessionDep, romsets: list[Romset]) -> list[RomsetOut]:
+    if not romsets:
+        return []
+    ids = [r.id for r in romsets]
+    counts = {
+        row.romset_id: row
+        for row in await session.execute(counts_query().where(Game.romset_id.in_(ids)))
+    }
+    latest = (
+        select(DatVersion.romset_id, func.max(DatVersion.id).label("id"))
+        .where(DatVersion.romset_id.in_(ids))
+        .group_by(DatVersion.romset_id)
+        .subquery()
+    )
+    versions = {
+        v.romset_id: v
+        for v in await session.scalars(
+            select(DatVersion).join(latest, DatVersion.id == latest.c.id)
+        )
+    }
+    out = []
+    for r in romsets:
+        c = counts.get(r.id)
+        v = versions.get(r.id)
+        out.append(
+            RomsetOut(
+                id=r.id,
+                name=r.name,
+                kind=r.kind,
+                source=r.source,
+                system=Ref(id=r.system.id, name=r.system.name),
+                library=Ref(id=r.library.id, name=r.library.name),
+                folder_name=r.folder_name,
+                path=str(PurePosixPath(r.library.path) / r.folder_name),
+                dat_version=v.version if v else None,
+                dat_imported_at=v.imported_at if v else None,
+                counts=RomsetCounts(
+                    **{k: getattr(c, k) for k in RomsetCounts.model_fields} if c else {}
+                ),
+            )
+        )
+    return out
+
+
+async def _get_romset(session: SessionDep, romset_id: int) -> Romset:
+    romset = await session.get(Romset, romset_id)
+    if romset is None:
+        raise HTTPException(404, "Romset not found")
+    return romset
+
+
+@router.get("")
+async def list_romsets(session: SessionDep) -> list[RomsetOut]:
+    romsets = list(await session.scalars(select(Romset).order_by(Romset.name)))
+    return await _romset_out(session, romsets)
+
+
+@router.post("", status_code=201)
+async def create_custom_romset(body: CustomRomsetCreate, session: SessionDep) -> RomsetOut:
+    """A romset you fill yourself: hacks, translations, homebrew."""
+    library = await session.get(Library, body.library_id)
+    if library is None:
+        raise HTTPException(400, "Library not found")
+    if body.system_id is not None:
+        system = await session.get(System, body.system_id)
+        if system is None:
+            raise HTTPException(400, "System not found")
+    else:
+        system = await get_or_create_system(session, body.system_name.strip())
+    taken = set(
+        await session.scalars(select(Romset.folder_name).where(Romset.library_id == library.id))
+    )
+    name = body.name.strip()
+    romset = Romset(
+        name=name,
+        kind=RomsetKind.CUSTOM,
+        source="Custom",
+        system_id=system.id,
+        library_id=library.id,
+        folder_name=unique_name(sanitize_filename(name), taken),
+    )
+    session.add(romset)
+    await session.commit()
+    romset = await session.get(Romset, romset.id, populate_existing=True)
+    return (await _romset_out(session, [romset]))[0]
+
+
+@router.get("/{romset_id}")
+async def get_romset(romset_id: int, session: SessionDep) -> RomsetOut:
+    return (await _romset_out(session, [await _get_romset(session, romset_id)]))[0]
+
+
+@router.delete("/{romset_id}", status_code=204)
+async def delete_romset(romset_id: int, session: SessionDep) -> Response:
+    """Removes the romset and its games from romArr. Files on disk are not touched."""
+    await session.delete(await _get_romset(session, romset_id))
+    await session.commit()
+    return Response(status_code=204)
+
+
+def _games_query(romset_id: int, game_filter: GameFilter, q: str | None):
+    stmt = apply_filter(select(Game).where(Game.romset_id == romset_id), game_filter)
+    if q and (cond := name_matches(q)) is not None:
+        stmt = stmt.where(cond)
+    return stmt
+
+
+@router.get("/{romset_id}/games")
+async def list_games(
+    romset_id: int,
+    session: SessionDep,
+    filter: GameFilter = GameFilter.ALL,
+    q: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> GamePage:
+    await _get_romset(session, romset_id)
+    base = _games_query(romset_id, filter, q)
+    total = await session.scalar(select(func.count()).select_from(base.subquery()))
+    page = base.order_by(Game.name).limit(limit).offset(offset).subquery()
+    rows = await session.execute(
+        select(
+            page,
+            func.count(Rom.id).label("rom_count"),
+            func.sum(Rom.size).label("size"),
+        )
+        .outerjoin(Rom, Rom.game_id == page.c.id)
+        .group_by(*page.c)
+        .order_by(page.c.name)
+    )
+    items = [
+        GameSummary(
+            id=row.id,
+            name=row.name,
+            wanted=row.wanted,
+            owned=row.owned,
+            dat_status=row.dat_status,
+            is_bios=row.is_bios,
+            countable=row.countable,
+            clone_of=row.clone_of,
+            rom_count=row.rom_count,
+            size=row.size,
+        )
+        for row in rows
+    ]
+    return GamePage(total=total or 0, items=items)
+
+
+@router.post("/{romset_id}/wanted")
+async def set_wanted(romset_id: int, body: WantedUpdate, session: SessionDep) -> dict[str, int]:
+    """Mark games wanted or not wanted. Returns how many games changed."""
+    await _get_romset(session, romset_id)
+    stmt = update(Game).where(Game.romset_id == romset_id, Game.wanted != body.wanted)
+    if body.game_ids is not None:
+        stmt = stmt.where(Game.id.in_(body.game_ids))
+    else:
+        selected = _games_query(romset_id, body.filter or GameFilter.ALL, body.q)
+        stmt = stmt.where(Game.id.in_(selected.with_only_columns(Game.id)))
+    result = await session.execute(stmt.values(wanted=body.wanted))
+    await session.commit()
+    return {"changed": result.rowcount or 0}

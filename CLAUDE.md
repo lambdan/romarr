@@ -161,7 +161,7 @@ Notes:
 # Milestones
 
 - M0 (done): Skeleton. Compose (app + Postgres), FastAPI, migrations, job worker, Vue shell, settings, `PUID`/`PGID`, `/config`, logs, amd64 + arm64 image.
-- M1: Systems, DAT import (Logiqx, clrmamepro, daily pack), romsets, wanted toggles, overview, search, game detail.
+- M1 (done): Systems, DAT import (Logiqx, clrmamepro, daily pack), romsets, wanted toggles, overview, search, game detail.
 - M2: Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
 - M3: Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
 - M4: Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.

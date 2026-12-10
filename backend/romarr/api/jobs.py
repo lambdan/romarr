@@ -39,7 +39,7 @@ class JobCreate(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-def _to_out(job: Job) -> JobOut:
+def job_out(job: Job) -> JobOut:
     kind = get_kind(job.kind)
     return JobOut(
         id=job.id,
@@ -68,7 +68,7 @@ async def list_jobs(
     stmt = select(Job).order_by(Job.id.desc()).limit(limit)
     if status is not None:
         stmt = stmt.where(Job.status == status)
-    return [_to_out(job) for job in (await session.scalars(stmt)).all()]
+    return [job_out(job) for job in (await session.scalars(stmt)).all()]
 
 
 @router.get("/kinds")
@@ -81,7 +81,7 @@ async def create_job(body: JobCreate, session: SessionDep) -> JobOut:
     kind = get_kind(body.kind)
     if kind is None or not kind.user_startable:
         raise HTTPException(400, f"Unknown job kind: {body.kind}")
-    return _to_out(await enqueue(session, body.kind, body.payload, PRIORITY_USER))
+    return job_out(await enqueue(session, body.kind, body.payload, PRIORITY_USER))
 
 
 @router.get("/{job_id}")
@@ -89,7 +89,7 @@ async def get_job(job_id: int, session: SessionDep) -> JobOut:
     job = await session.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "Job not found")
-    return _to_out(job)
+    return job_out(job)
 
 
 @router.post("/{job_id}/cancel")
@@ -114,4 +114,4 @@ async def cancel_job(job_id: int, session: SessionDep) -> JobOut:
         raise HTTPException(404, "Job not found")
     if not changed:
         raise HTTPException(409, f"Job already {job.status}")
-    return _to_out(job)
+    return job_out(job)
