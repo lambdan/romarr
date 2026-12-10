@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { api, type UnmatchedPage } from './api'
+import { usePolling } from './polling'
 
 const route = useRoute()
 const router = useRouter()
 const search = ref('')
 
+const unmatched = ref(0)
+usePolling(async () => {
+  unmatched.value = (await api.get<UnmatchedPage>('/unmatched?limit=1&suggest=false')).total
+}, 15000)
+
 const nav = [
   { to: '/', label: 'Overview' },
+  { to: '/import', label: 'Import' },
+  { to: '/unmatched', label: 'Unmatched' },
   { to: '/activity', label: 'Activity' },
   { to: '/settings', label: 'Settings' },
   { to: '/system', label: 'System' },
@@ -44,6 +53,9 @@ watch(
           :class="{ active: route.meta.nav === item.to }"
         >
           {{ item.label }}
+          <span v-if="item.to === '/unmatched' && unmatched" class="badge rounded-pill text-bg-warning ms-1">
+            {{ unmatched }}<span class="visually-hidden"> files waiting</span>
+          </span>
         </RouterLink>
       </div>
     </nav>

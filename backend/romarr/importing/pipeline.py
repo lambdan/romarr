@@ -1,0 +1,714 @@
+"""The import pipeline: hash files, match them to games, store them in the library.
+
+Used for browser uploads, import folders and the Unmatched queue. Steps:
+
+1. Expand the inputs: folders are walked, archives (zip/7z/rar) and CHDs are extracted to a
+   work folder under /config/tmp.
+2. Hash every file (CRC32/MD5/SHA-1/SHA-256, with and without header) and match by checksum.
+3. Per matched game: if all its files are now present it is built in the romset's format
+   (TorrentZip, CHD or raw) and placed safely (see romarr.files.ops); if only some are, they
+   are stored raw in `<romset>/<Game>/` until the rest arrive. Identical files already in the
+   library are hardlinked instead of written again.
+4. Files that match nothing go to the Unmatched queue. Every file gets a history row.
+5. A source file or archive is only deleted/moved (per the import folder's setting) when
+   everything in it was imported or is already owned.
+"""
+
+import asyncio
+import logging
+import os
+import shutil
+import uuid
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import selectinload
+
+from romarr.config import get_config
+from romarr.files import archives, chd
+from romarr.files.hashing import Hashes, hash_file, sha1_file
+from romarr.files.ops import copy_file, new_temp_path, place, remove_stored
+from romarr.files.torrentzip import TooLargeForZip, ZipMember, write_torrentzip
+from romarr.importing.formats import is_sheet, resolve_format
+from romarr.importing.matching import (
+    content_entry,
+    entry_matches_rom,
+    find_roms,
+    missing_roms,
+    refresh_owned,
+    required_roms,
+)
+from romarr.importing.verify import verify_zip
+from romarr.models import (
+    Game,
+    HashCache,
+    ImportEvent,
+    ImportResult,
+    Library,
+    Rom,
+    Romset,
+    StoredFile,
+    StoredFormat,
+    UnmatchedFile,
+)
+from romarr.naming import sanitize_filename, unique_name
+
+log = logging.getLogger(__name__)
+
+MAX_ARCHIVE_DEPTH = 2
+FREE_SPACE_MARGIN = 100 * 1024 * 1024
+HIDDEN_PREFIXES = (".", "@eaDir", "#recycle")
+
+# One import at a time per process, so two jobs never place the same game concurrently.
+_IMPORT_LOCK = asyncio.Lock()
+
+Progress = Callable[[float | None, str | None], Awaitable[None]]
+
+
+class After(StrEnum):
+    """What happens to a source file once everything in it was imported."""
+
+    LEAVE = "leave"
+    MOVE = "move"
+    DELETE = "delete"
+
+
+def work_root() -> Path:
+    return get_config().config_dir / "tmp"
+
+
+def unmatched_dir() -> Path:
+    return get_config().config_dir / "unmatched"
+
+
+@dataclass(eq=False)
+class Source:
+    """A file as found: a ROM, an archive or a CHD."""
+
+    path: Path
+    size: int | None = None
+    mtime_ns: int | None = None
+    candidates: list["Candidate"] = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass(eq=False)
+class Candidate:
+    """A single file to match: the source itself, or a file extracted from it."""
+
+    source: Source
+    path: Path
+    name: str
+    extracted: bool = False
+    from_chd: bool = False
+    hashes: Hashes | None = None
+    matches: list[Rom] = field(default_factory=list)
+    result: ImportResult | None = None
+    game_id: int | None = None
+    message: str | None = None
+
+    def set(self, result: ImportResult, game_id: int | None, message: str | None = None) -> None:
+        # Imported beats partial beats duplicate: a file that matched several games reports
+        # the most useful outcome.
+        order = [ImportResult.IMPORTED, ImportResult.PARTIAL, ImportResult.DUPLICATE]
+        if (
+            self.result in order
+            and result in order
+            and order.index(self.result) <= order.index(result)
+        ):
+            return
+        self.result, self.game_id, self.message = result, game_id, message
+
+
+@dataclass
+class ImportSummary:
+    imported: int = 0
+    partial: int = 0
+    duplicate: int = 0
+    unmatched: int = 0
+    failed: int = 0
+    games: list[int] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "imported": self.imported,
+            "partial": self.partial,
+            "duplicates": self.duplicate,
+            "unmatched": self.unmatched,
+            "failed": self.failed,
+            "games": len(self.games),
+        }
+
+    def message(self) -> str:
+        parts = [
+            f"{len(self.games)} games imported",
+            f"{self.duplicate} already owned" if self.duplicate else "",
+            f"{self.unmatched} unmatched" if self.unmatched else "",
+            f"{self.failed} failed" if self.failed else "",
+        ]
+        return ", ".join(p for p in parts if p)
+
+
+def _is_hidden(name: str) -> bool:
+    return name.startswith(HIDDEN_PREFIXES)
+
+
+def walk_files(path: Path, skip: set[Path] | None = None) -> list[Path]:
+    """Files under a path, without hidden files/folders or symlinks, sorted."""
+    skip = {p.resolve() for p in (skip or set())}
+    if path.is_file():
+        return [path]
+    out = []
+    for dirpath, dirs, files in os.walk(path, followlinks=False):
+        here = Path(dirpath)
+        dirs[:] = sorted(d for d in dirs if not _is_hidden(d) and (here / d).resolve() not in skip)
+        for name in sorted(files):
+            p = here / name
+            if not _is_hidden(name) and not p.is_symlink():
+                out.append(p)
+    return out
+
+
+def _zip_member_name(rom_name: str) -> str:
+    parts = PurePosixPath(rom_name.replace("\\", "/")).parts
+    return "/".join(sanitize_filename(p) for p in parts if p not in ("", ".", ".."))
+
+
+def _flat_name(rom_name: str) -> str:
+    return sanitize_filename(rom_name.replace("\\", "/").split("/")[-1])
+
+
+class Importer:
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        *,
+        source_kind: str,
+        after: After = After.LEAVE,
+        move_to: Path | None = None,
+        job_id: int | None = None,
+        progress: Progress | None = None,
+        use_cache: bool = True,
+        root: Path | None = None,
+    ) -> None:
+        self.sessionmaker = sessionmaker
+        self.source_kind = source_kind
+        self.after = after
+        self.move_to = move_to
+        self.job_id = job_id
+        self._progress = progress
+        self.use_cache = use_cache
+        self.root = root  # the import folder: emptied subfolders are removed up to here
+        self.work = work_root() / f"import-{uuid.uuid4().hex}"
+        self.summary = ImportSummary()
+
+    async def progress(self, fraction: float | None, message: str | None) -> None:
+        if self._progress:
+            await self._progress(fraction, message)
+
+    async def run(self, files: list[Path]) -> ImportSummary:
+        async with _IMPORT_LOCK:
+            try:
+                return await self._run(files)
+            finally:
+                await asyncio.to_thread(shutil.rmtree, self.work, True)
+
+    async def _run(self, files: list[Path]) -> ImportSummary:
+        sources = [Source(path=p) for p in files]
+        await self.progress(0.0, f"Reading {len(sources)} files")
+        for i, source in enumerate(sources):
+            await self.progress(0.3 * i / max(len(sources), 1), f"Reading {source.path.name}")
+            await self._expand(source)
+        candidates = [c for s in sources for c in s.candidates]
+
+        total = sum(c.path.stat().st_size for c in candidates) or 1
+        done = 0
+        async with self.sessionmaker() as session:
+            for c in candidates:
+                await self.progress(0.3 + 0.4 * done / total, f"Checking {c.name}")
+                c.hashes = await self._hash(session, c)
+                done += c.hashes.size
+            await session.commit()
+
+            matches = await find_roms(session, [c.hashes for c in candidates if c.hashes])
+            for c, roms in zip(candidates, matches, strict=True):
+                c.matches = roms
+
+            by_game: dict[int, list[tuple[Rom, Candidate]]] = defaultdict(list)
+            for c in candidates:
+                for rom in c.matches:
+                    by_game[rom.game_id].append((rom, c))
+            game_ids = sorted(by_game)
+            for i, gid in enumerate(game_ids):
+                await self.progress(0.7 + 0.3 * i / max(len(game_ids), 1), None)
+                await self._import_game(session, gid, by_game[gid])
+
+            for c in candidates:
+                if c.result is None:
+                    await self._unmatched(session, c)
+            await self._finish_sources(session, sources)
+        return self.summary
+
+    # -- expanding sources ---------------------------------------------------------------
+
+    async def _expand(self, source: Source, depth: int = 0) -> None:
+        try:
+            st = await asyncio.to_thread(source.path.stat)
+            source.size, source.mtime_ns = st.st_size, st.st_mtime_ns
+            source.candidates = await self._expand_file(source, source.path, source.path.name, 0)
+        except (archives.ArchiveError, chd.ChdError, OSError) as exc:
+            source.error = str(exc)
+            source.candidates = []
+
+    async def _expand_file(
+        self, source: Source, path: Path, name: str, depth: int, extracted: bool = False
+    ) -> list[Candidate]:
+        lower = path.name.lower()
+        if archives.is_archive(path) and depth < MAX_ARCHIVE_DEPTH:
+            dest = self.work / uuid.uuid4().hex
+            members = await asyncio.to_thread(archives.extract, path, dest)
+            out = []
+            for m in members:
+                rel = m.relative_to(dest).as_posix()
+                out += await self._expand_file(source, m, f"{name}/{rel}", depth + 1, True)
+            return out
+        if lower.endswith(".chd") and depth < MAX_ARCHIVE_DEPTH:
+            dest = self.work / uuid.uuid4().hex
+            members = await chd.extract(path, dest)
+            return [
+                Candidate(source, m, f"{name}/{m.name}", extracted=True, from_chd=True)
+                for m in members
+            ]
+        return [Candidate(source, path, name, extracted=extracted)]
+
+    async def _hash(self, session: AsyncSession, c: Candidate) -> Hashes:
+        if c.extracted or not self.use_cache:
+            return await asyncio.to_thread(hash_file, c.path)
+        st = await asyncio.to_thread(c.path.stat)
+        key = str(c.path)
+        cached = await session.get(HashCache, key)
+        if cached and cached.size == st.st_size and cached.mtime_ns == st.st_mtime_ns:
+            return Hashes.from_json(cached.hashes)
+        hashes = await asyncio.to_thread(hash_file, c.path)
+        await session.merge(
+            HashCache(path=key, size=st.st_size, mtime_ns=st.st_mtime_ns, hashes=hashes.to_json())
+        )
+        return hashes
+
+    # -- placing games -------------------------------------------------------------------
+
+    async def _import_game(
+        self, session: AsyncSession, game_id: int, matches: list[tuple[Rom, Candidate]]
+    ) -> None:
+        game = await session.get(
+            Game, game_id, options=[selectinload(Game.roms)], populate_existing=True
+        )
+        if game is None:
+            return
+        game_name = game.name  # still readable after a rollback
+        romset = await session.get(Romset, game.romset_id)
+        assert romset is not None
+        library = romset.library
+        stored = list(
+            await session.scalars(select(StoredFile).where(StoredFile.game_id == game.id))
+        )
+        missing_before = {r.id for r in missing_roms(game.roms, stored)}
+
+        new: dict[int, Candidate] = {}
+        for rom, c in matches:
+            if rom.id in missing_before and rom.id not in new:
+                new[rom.id] = c
+        if not new:
+            for _rom, c in matches:
+                c.set(ImportResult.DUPLICATE, game.id, f"Already have {game.name}")
+            return
+
+        from_chd = [c for c in new.values() if c.from_chd]
+        still_missing = [
+            r
+            for r in required_roms(game.roms)
+            if r.id in missing_before and r.id not in new and not (from_chd and is_sheet(r.name))
+        ]
+        try:
+            needed = sum(c.hashes.size for c in new.values() if c.hashes)
+            free = (await asyncio.to_thread(shutil.disk_usage, library.path)).free
+            if free < needed + FREE_SPACE_MARGIN:
+                raise OSError(f"Not enough free space in {library.name}")
+            if still_missing:
+                await self._place_raw(session, game, romset, new, folder=True)
+                result = ImportResult.PARTIAL
+                message = f"{len(still_missing)} more file(s) needed for {game.name}"
+            else:
+                await self._place_complete(session, game, romset, stored, new)
+                result, message = ImportResult.IMPORTED, None
+            await refresh_owned(session, [game.id])
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            log.exception("Could not import %s", game_name)
+            for c in new.values():
+                c.set(ImportResult.FAILED, game_id, f"{game_name}: {exc}")
+            # Some files may have been placed before the failure.
+            await refresh_owned(session, [game_id])
+            await session.commit()
+            return
+
+        if result == ImportResult.IMPORTED:
+            self.summary.games.append(game.id)
+        for rom, c in matches:
+            if rom.id in new and new[rom.id] is c:
+                c.set(result, game.id, message)
+            else:
+                c.set(ImportResult.DUPLICATE, game.id, f"Already have {game.name}")
+
+    async def _taken_names(self, session: AsyncSession, game: Game, romset: Romset) -> set[str]:
+        """Top-level names in the romset folder used by other games (case-insensitive)."""
+        prefix = romset.folder_name + "/"
+        rows = await session.execute(
+            select(StoredFile.path).where(
+                StoredFile.library_id == romset.library_id,
+                StoredFile.path.startswith(prefix, autoescape=True),
+                StoredFile.game_id != game.id,
+            )
+        )
+        names = set()
+        for (path,) in rows:
+            rest = path[len(prefix) :]
+            names.add(rest.split("/")[0] if "/" in rest else PurePosixPath(rest).stem)
+        return names
+
+    async def _base_name(self, session: AsyncSession, game: Game, romset: Romset) -> str:
+        stored = await session.scalar(
+            select(StoredFile.path).where(StoredFile.game_id == game.id).limit(1)
+        )
+        if stored:  # keep using the name the game already has on disk
+            rest = stored[len(romset.folder_name) + 1 :]
+            return rest.split("/")[0] if "/" in rest else PurePosixPath(rest).stem
+        return unique_name(
+            sanitize_filename(game.name), await self._taken_names(session, game, romset)
+        )
+
+    async def _twin(self, session: AsyncSession, library: Library, sha1: str) -> Path | None:
+        """An identical file already in this library, to hardlink instead of writing again."""
+        rows = await session.scalars(
+            select(StoredFile.path).where(
+                StoredFile.library_id == library.id, StoredFile.sha1 == sha1
+            )
+        )
+        for rel in rows:
+            path = Path(library.path) / rel
+            if await asyncio.to_thread(path.is_file):
+                return path
+        return None
+
+    async def _place_file(
+        self,
+        session: AsyncSession,
+        library: Library,
+        rel: str,
+        source: Path,
+        sha1: str,
+        data: dict[str, Any],
+    ) -> None:
+        """Place one raw file: hardlink an identical one, else copy, verify and rename."""
+        data = {**data, "sha1": sha1}
+        twin = await self._twin(session, library, sha1)
+        if twin is not None and (twin.resolve() != (Path(library.path) / rel).resolve()):
+            await place(session, library, rel, data, link_from=twin)
+            return
+        root = Path(library.path)
+        tmp = new_temp_path(root, PurePosixPath(rel).suffix)
+
+        def copy_and_check() -> None:
+            copy_file(source, tmp)
+            if sha1_file(tmp) != sha1:
+                tmp.unlink(missing_ok=True)
+                raise OSError(f"The copy of {source.name} does not match the original")
+
+        await asyncio.to_thread(copy_and_check)
+        await place(session, library, rel, data, temp=tmp)
+
+    async def _place_raw(
+        self,
+        session: AsyncSession,
+        game: Game,
+        romset: Romset,
+        new: dict[int, Candidate],
+        folder: bool,
+    ) -> None:
+        """Raw files: flat `<romset>/<Game>.<ext>` for one file, else `<romset>/<Game>/`."""
+        library = romset.library
+        base = await self._base_name(session, game, romset)
+        roms = {r.id: r for r in game.roms}
+        for rom_id, c in new.items():
+            rom = roms[rom_id]
+            assert c.hashes is not None
+            if folder:
+                rel = f"{romset.folder_name}/{base}/{_flat_name(rom.name)}"
+            else:
+                rel = f"{romset.folder_name}/{base}{PurePosixPath(_flat_name(rom.name)).suffix}"
+            await self._place_file(
+                session,
+                library,
+                rel,
+                c.path,
+                c.hashes.sha1,
+                {
+                    "game_id": game.id,
+                    "format": StoredFormat.RAW,
+                    "contents": [content_entry(rom.name, c.hashes)],
+                    "sheets": None,
+                },
+            )
+
+    async def _place_complete(
+        self,
+        session: AsyncSession,
+        game: Game,
+        romset: Romset,
+        stored: list[StoredFile],
+        new: dict[int, Candidate],
+    ) -> None:
+        library = romset.library
+        root = Path(library.path)
+        fmt = resolve_format(romset.storage_format, romset.system.name, game.roms)
+
+        # Every file of the game: newly found ones, plus the raw files of a partial game.
+        files: list[tuple[Rom, Path, Hashes]] = []
+        for rom in required_roms(game.roms):
+            if rom.id in new and new[rom.id].hashes is not None:
+                files.append((rom, new[rom.id].path, new[rom.id].hashes))  # type: ignore[arg-type]
+                continue
+            for s in stored:
+                entry = next((e for e in s.contents if entry_matches_rom(e, rom)), None)
+                if entry is not None and s.format == StoredFormat.RAW:
+                    path = root / s.path
+                    files.append((rom, path, await asyncio.to_thread(hash_file, path)))
+                    break
+
+        if fmt == StoredFormat.RAW:
+            multi = len(required_roms(game.roms)) > 1 or bool(stored)
+            await self._place_raw(session, game, romset, new, folder=multi)
+            return
+
+        base = await self._base_name(session, game, romset)
+        if fmt == StoredFormat.TORRENTZIP:
+            rel = f"{romset.folder_name}/{base}.zip"
+            tmp = new_temp_path(root, ".zip")
+            members = [ZipMember(_zip_member_name(rom.name), path) for rom, path, _h in files]
+            try:
+                await asyncio.to_thread(write_torrentzip, tmp, members)
+            except TooLargeForZip:
+                tmp.unlink(missing_ok=True)
+                await self._place_raw(session, game, romset, new, folder=len(files) > 1)
+                return
+            expected = {_zip_member_name(rom.name): h.full.sha1 for rom, _p, h in files}
+            await asyncio.to_thread(verify_zip, tmp, expected)
+            contents = [content_entry(rom.name, h) for rom, _p, h in files]
+            await self._place_container(session, library, rel, tmp, fmt, game, contents, None)
+        else:  # CHD
+            rel = f"{romset.folder_name}/{base}.chd"
+            await self._place_chd(session, game, library, rel, files, new)
+
+        # The game is now one file: retire the raw files of the partial game.
+        for s in stored:
+            await remove_stored(session, s, library)
+
+    async def _place_container(
+        self,
+        session: AsyncSession,
+        library: Library,
+        rel: str,
+        tmp: Path,
+        fmt: StoredFormat,
+        game: Game,
+        contents: list[dict[str, Any]],
+        sheets: dict[str, str] | None,
+    ) -> None:
+        sha1 = await asyncio.to_thread(sha1_file, tmp)
+        data = {
+            "game_id": game.id,
+            "format": fmt,
+            "sha1": sha1,
+            "contents": contents,
+            "sheets": sheets,
+        }
+        twin = await self._twin(session, library, sha1)
+        if twin is not None:
+            await asyncio.to_thread(tmp.unlink)
+            await place(session, library, rel, data, link_from=twin)
+        else:
+            await place(session, library, rel, data, temp=tmp)
+
+    async def _place_chd(
+        self,
+        session: AsyncSession,
+        game: Game,
+        library: Library,
+        rel: str,
+        files: list[tuple[Rom, Path, Hashes]],
+        new: dict[int, Candidate],
+    ) -> None:
+        root = Path(library.path)
+        contents = [content_entry(rom.name, h) for rom, _p, h in files]
+        chd_sources = {c.source.path for c in new.values() if c.from_chd}
+        tmp = new_temp_path(root, ".chd")
+        sheets: dict[str, str] | None = None
+        if len(chd_sources) == 1 and all(c.from_chd for c in new.values()):
+            # Already a CHD of exactly these tracks: keep it as it is.
+            src = next(iter(chd_sources))
+            await asyncio.to_thread(copy_file, src, tmp)
+            contents = [e for e in contents if not is_sheet(e["name"])]
+        else:
+            build = new_temp_path(root)
+            await asyncio.to_thread(build.mkdir)
+            try:
+                for rom, path, _h in files:
+                    target = build / _flat_name(rom.name)
+                    try:
+                        await asyncio.to_thread(os.link, path, target)
+                    except OSError:
+                        await asyncio.to_thread(copy_file, path, target)
+                sheet = next((r for r, _p, _h in files if is_sheet(r.name)), None)
+                if sheet is not None:
+                    raw = (build / _flat_name(sheet.name)).read_bytes()
+                    # Keep it byte for byte (CRLF line endings included): Redump checksums it.
+                    try:
+                        text = raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        text = raw.decode("latin-1")
+                    sheets = {sheet.name: text}
+                    await chd.create_cd(build / _flat_name(sheet.name), tmp)
+                else:
+                    iso = build / _flat_name(files[0][0].name)
+                    await chd.create_dvd(iso, tmp)
+            finally:
+                await asyncio.to_thread(shutil.rmtree, build, True)
+        try:
+            await chd.verify(tmp)
+        except chd.ChdError:
+            tmp.unlink(missing_ok=True)
+            raise
+        await self._place_container(
+            session, library, rel, tmp, StoredFormat.CHD, game, contents, sheets
+        )
+
+    # -- unmatched files and sources -----------------------------------------------------
+
+    async def _unmatched(self, session: AsyncSession, c: Candidate) -> None:
+        assert c.hashes is not None
+        keep_in_place = not c.extracted and self.source_kind != "upload"
+        existing = await session.scalar(
+            select(UnmatchedFile).where(UnmatchedFile.path == str(c.path))
+        )
+        if existing is None:
+            path = c.path
+            if not keep_in_place:
+                dest = unmatched_dir() / uuid.uuid4().hex / sanitize_filename(c.path.name)
+
+                def move() -> None:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(c.path, dest)
+
+                await asyncio.to_thread(move)
+                path = dest
+            found_in = (
+                f"Uploaded: {c.name}"
+                if self.source_kind == "upload"
+                else str(c.source.path)
+                + ("/" + c.name.split("/", 1)[1] if c.extracted and "/" in c.name else "")
+            )
+            session.add(
+                UnmatchedFile(
+                    path=str(path),
+                    name=c.path.name,
+                    source=self.source_kind,
+                    found_in=found_in,
+                    size=c.hashes.size,
+                    hashes=c.hashes.to_json(),
+                )
+            )
+        c.result = ImportResult.UNMATCHED
+        c.message = "No game in any romset has this checksum"
+        await session.commit()
+
+    async def _finish_sources(self, session: AsyncSession, sources: list[Source]) -> None:
+        handled = {ImportResult.IMPORTED, ImportResult.PARTIAL, ImportResult.DUPLICATE}
+        for source in sources:
+            common = {
+                "job_id": self.job_id,
+                "source": self.source_kind,
+                "source_path": str(source.path),
+                "source_size": source.size,
+                "source_mtime_ns": source.mtime_ns,
+            }
+            if source.error or not source.candidates:
+                self.summary.failed += 1
+                session.add(
+                    ImportEvent(
+                        **common,
+                        name=source.path.name,
+                        result=ImportResult.FAILED,
+                        message=source.error or "Nothing to import inside",
+                    )
+                )
+                continue
+            for c in source.candidates:
+                assert c.result is not None
+                setattr(
+                    self.summary,
+                    c.result.value,
+                    getattr(self.summary, c.result.value) + 1,
+                )
+                session.add(
+                    ImportEvent(
+                        **common,
+                        name=c.name,
+                        size=c.hashes.size if c.hashes else None,
+                        sha1=c.hashes.sha1 if c.hashes else None,
+                        result=c.result,
+                        game_id=c.game_id,
+                        message=c.message,
+                    )
+                )
+            if all(c.result in handled for c in source.candidates):
+                # Everything in it is in the library now: it left the Unmatched queue if it
+                # was there, and the import folder's "after" setting applies.
+                await session.execute(
+                    delete(UnmatchedFile).where(UnmatchedFile.path == str(source.path))
+                )
+                await asyncio.to_thread(self._apply_after, source.path)
+
+        await session.commit()
+
+    def _apply_after(self, path: Path) -> None:
+        try:
+            if self.after == After.DELETE:
+                path.unlink(missing_ok=True)
+                if self.root is not None:
+                    _remove_empty_dirs(path.parent, self.root)
+            elif self.after == After.MOVE and self.move_to is not None:
+                self.move_to.mkdir(parents=True, exist_ok=True)
+                target = self.move_to / path.name
+                if target.exists():
+                    target = target.with_name(f"{path.stem}.{uuid.uuid4().hex[:8]}{path.suffix}")
+                shutil.move(path, target)
+        except OSError:
+            log.warning("Could not clean up %s", path, exc_info=True)
+
+
+def _remove_empty_dirs(folder: Path, root: Path) -> None:
+    """After deleting an imported file, remove the folders it leaves empty (eg a game's
+    folder in the import folder), never the import folder itself."""
+    while folder != root and folder.is_relative_to(root):
+        try:
+            folder.rmdir()
+        except OSError:
+            return
+        folder = folder.parent

@@ -7,6 +7,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from romarr.dats.parser import ParsedDat, ParsedGame, detect_source, system_name
+from romarr.importing.matching import refresh_owned
 from romarr.models import (
     DatStatus,
     DatVersion,
@@ -16,6 +17,7 @@ from romarr.models import (
     Romset,
     RomsetKind,
     RomStatus,
+    StoredFile,
     System,
 )
 from romarr.naming import sanitize_filename, unique_name
@@ -286,6 +288,15 @@ async def import_dat(
                 stats=result.as_dict(),
             )
         )
+    if not result.created:
+        # Changed checksums can make an owned game incomplete (or a partial one complete).
+        owned_ids = await session.scalars(
+            select(StoredFile.game_id)
+            .join(Game, Game.id == StoredFile.game_id)
+            .where(Game.romset_id == romset.id)
+            .distinct()
+        )
+        await refresh_owned(session, list(owned_ids))
     await session.commit()
     return result
 

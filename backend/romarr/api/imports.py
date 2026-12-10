@@ -1,0 +1,118 @@
+import asyncio
+import shutil
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from romarr.api.jobs import JobOut, job_out
+from romarr.api.romsets import Ref
+from romarr.dats.storage import uploads_dir
+from romarr.db import SessionDep
+from romarr.jobs import PRIORITY_USER, enqueue
+from romarr.models import Game, ImportEvent, ImportResult, Romset
+from romarr.naming import sanitize_filename, unique_name
+
+router = APIRouter(prefix="/api/import", tags=["import"])
+
+
+class ImportEventOut(BaseModel):
+    id: int
+    created_at: datetime
+    job_id: int | None
+    source: str
+    source_path: str
+    name: str
+    size: int | None
+    sha1: str | None
+    result: str
+    message: str | None
+    game: Ref | None
+    romset: Ref | None
+
+
+class ImportHistory(BaseModel):
+    total: int
+    items: list[ImportEventOut]
+
+
+def _save(files: list[UploadFile], folder: Path) -> None:
+    folder.mkdir(parents=True)
+    taken: set[str] = set()
+    for f in files:
+        # Browsers may send "folder/file" for folder uploads; keep only the name.
+        name = unique_name(sanitize_filename((f.filename or "upload").split("/")[-1]), taken)
+        taken.add(name)
+        with (folder / name).open("wb") as out:
+            shutil.copyfileobj(f.file, out, 1024 * 1024)
+
+
+@router.post("/upload", status_code=202)
+async def upload(files: Annotated[list[UploadFile], File()], session: SessionDep) -> JobOut:
+    """Upload ROMs (or archives/CHDs) and import them in the background."""
+    if not files:
+        raise HTTPException(400, "No files")
+    folder = uploads_dir() / f"import-{uuid.uuid4().hex}"
+    await asyncio.to_thread(_save, files, folder)
+    job = await enqueue(
+        session,
+        "import.files",
+        {"paths": [str(folder)], "source": "upload", "after": "delete", "cleanup": str(folder)},
+        PRIORITY_USER,
+    )
+    return job_out(job)
+
+
+@router.post("/scan", status_code=202)
+async def scan_now(session: SessionDep) -> JobOut:
+    """Check the import folders now instead of waiting for the next scheduled check."""
+    job = await enqueue(session, "import.scan_folders", {"stable_seconds": 5}, PRIORITY_USER)
+    return job_out(job)
+
+
+@router.get("/history")
+async def history(
+    session: SessionDep,
+    result: ImportResult | None = None,
+    job_id: int | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ImportHistory:
+    stmt = select(ImportEvent)
+    if result is not None:
+        stmt = stmt.where(ImportEvent.result == result)
+    if job_id is not None:
+        stmt = stmt.where(ImportEvent.job_id == job_id)
+    total = await session.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = await session.execute(
+        select(ImportEvent, Game.name, Romset.id, Romset.name)
+        .outerjoin(Game, Game.id == ImportEvent.game_id)
+        .outerjoin(Romset, Romset.id == Game.romset_id)
+        .where(ImportEvent.id.in_(stmt.with_only_columns(ImportEvent.id)))
+        .order_by(ImportEvent.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    items = []
+    for event, game_name, romset_id, romset_name in rows:
+        items.append(
+            ImportEventOut(
+                id=event.id,
+                created_at=event.created_at,
+                job_id=event.job_id,
+                source=event.source,
+                source_path=event.source_path,
+                name=event.name,
+                size=event.size,
+                sha1=event.sha1,
+                result=event.result,
+                message=event.message,
+                game=Ref(id=event.game_id, name=game_name) if event.game_id else None,
+                romset=Ref(id=romset_id, name=romset_name) if romset_id else None,
+            )
+        )
+    return ImportHistory(total=total or 0, items=items)

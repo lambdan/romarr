@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { api, type GameFilter, type GamePage, type Romset } from '../api'
+import { api, type GameFilter, type GamePage, type Romset, type StorageFormat } from '../api'
 import RomsetProgress from '../components/RomsetProgress.vue'
 import { debounce } from '../debounce'
 import { formatBytes, formatTime } from '../format'
@@ -114,6 +114,22 @@ async function setWanted(wanted: boolean, scope: 'selected' | 'matching') {
   }
 }
 
+const formats: { value: StorageFormat; label: string }[] = [
+  { value: 'auto', label: 'Automatic (TorrentZip for carts, CHD for CDs)' },
+  { value: 'torrentzip', label: 'TorrentZip' },
+  { value: 'chd', label: 'CHD (disc images)' },
+  { value: 'raw', label: 'Uncompressed' },
+]
+
+async function setFormat(event: Event) {
+  const storage_format = (event.target as HTMLSelectElement).value as StorageFormat
+  try {
+    romset.value = await api.patch<Romset>(`/romsets/${romsetId.value}`, { storage_format })
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+
 async function remove() {
   if (!romset.value) return
   if (!confirm(`Remove "${romset.value.name}" and its game list from romArr? Files on disk are not touched.`)) return
@@ -147,6 +163,12 @@ onMounted(reload)
       {{ romset.source }}<template v-if="romset.dat_version"> DAT {{ romset.dat_version }}</template>
       <template v-if="romset.dat_imported_at"> · imported {{ formatTime(romset.dat_imported_at) }}</template>
       · <span class="font-monospace">{{ romset.path }}</span>
+    </div>
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-3 small">
+      <label for="storage-format" class="text-body-secondary">Store new games as</label>
+      <select id="storage-format" class="form-select form-select-sm w-auto" :value="romset.storage_format" @change="setFormat">
+        <option v-for="f in formats" :key="f.value" :value="f.value">{{ f.label }}</option>
+      </select>
     </div>
     <RomsetProgress :counts="romset.counts" :height="10" />
     <div class="small text-body-secondary mt-1 mb-3">
@@ -219,6 +241,7 @@ onMounted(reload)
             <td class="text-nowrap">
               <span v-if="g.dat_status === 'removed'" class="text-body-secondary">No longer in DAT</span>
               <span v-else-if="g.owned" class="text-success-emphasis fw-semibold">Owned</span>
+              <span v-else-if="g.partial" class="text-info-emphasis fw-semibold">Partly owned</span>
               <span v-else-if="g.is_bios" class="text-body-secondary">BIOS</span>
               <span v-else-if="!g.countable" class="text-body-secondary">Not dumped</span>
               <span v-else-if="!g.wanted" class="text-body-secondary">Not wanted</span>
