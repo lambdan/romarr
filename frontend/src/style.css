@@ -115,3 +115,12 @@ body {
 .font-monospace {
   font-size: 0.85em;
 }
+
+.login-brand {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.login-brand span {
+  color: #5aa9ff;
+}

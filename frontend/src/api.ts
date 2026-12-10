@@ -14,6 +14,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     init.body = JSON.stringify(body)
   }
   const res = await fetch(`/api${path}`, init)
+  if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('romarr:login'))
   if (!res.ok) {
     let detail = res.statusText
     try {
