@@ -43,33 +43,110 @@ Private repo to start. Maybe public later.
 # Considerations
 
 - Unsure if we can programatically get Nointro/redump DATs, or if user has to supply them
+    - Answer: Redump publishes DATs at fixed URLs (automatic updates possible). No-Intro is a manual download from DAT-o-MATIC, so the user uploads those (single DATs or the daily pack zip).
 
 # Resources to take inspiration/help from
 
 - pupdate (Analogue Pocket organization) - https://github.com/mattpannella/pupdate
 - 1g1r organizers https://github.com/topics/1g1r
+- igir - https://github.com/emmercm/igir (very close to what we do: DAT matching, 1G1R, headers, TorrentZip, patches, Pocket layout). GPL-3.0: learn from its behavior, never copy its code into this MIT project.
+- Retool (1G1R, clone lists, incl. for Redump) - https://github.com/unexpectedpanda/retool
+- RomVault, clrmamepro, SabreTools (DAT tooling / ROM managers)
+- libretro-database (DATs, `System.dat` for BIOS) and libretro-thumbnails (box art named by No-Intro names)
 
 # Decisions
 
-- Stack: Python (FastAPI) backend + background worker (jobs queued in Postgres), Vue 3 + Bootstrap 5 frontend, served from one app container. Postgres in docker compose.
-- Files on disk must be human-accessible even when romArr is not running: readable folder/file names (eg `<library>/<romset>/<Game Name>.zip`), no opaque hash-named blobs.
-- Compression is optional, configurable per romset (eg zip for carts, CHD for discs, or raw/uncompressed).
-- One library per romset (like Sonarr: a series lives in one root folder).
-- The same ROM can appear in multiple romsets. The romset folders are the source of truth; shared files are hardlinked between romset folders when they are on the same volume, otherwise copied (same as Sonarr). The DB file table tracks each placement and which physical file (inode) it shares.
-    - A hardlink requires identical bytes, so a ROM stored zipped in one romset and raw in another is two separate files.
-- DAT updates: match old -> new entries by checksum, rename files on disk to new names (show a preview first, like Sonarr's rename preview). Games removed from the DAT are kept and flagged "no longer in DAT". Old DAT versions are kept in the DB as history (cheap; no duplicate files on disk).
-- Headers (NES, FDS, Atari 7800, Lynx…): files are stored on disk as dumped, header included, so they stay usable without romArr. Store both checksums (with and without header) and match on either. Header detection follows clrmamepro's header skipper rules.
+## Scope
+
+- romArr manages files and metadata only. Out of scope: downloading ROMs (no indexers or download clients), emulators, save files, MAME/FBNeo arcade sets (merged/split/non-merged sets are a project of their own).
+- The Docker image never contains ROMs or DATs.
+
+## Stack & deployment
+
+- Python (FastAPI) backend + background worker (jobs queued in Postgres), Vue 3 + Bootstrap 5 frontend, served from one app container. Postgres in docker compose. DB migrations run automatically on start.
+- The image ships the external tools: `chdman` (mame-tools), 7-Zip (`7zz`, also reads rar), later `dolphin-tool` (RVZ) and `xdelta3` (patches). Aim for amd64 + arm64 (Raspberry Pi, ARM NAS, Apple Silicon); if a tool only exists for amd64, that feature may be amd64-only.
+- `PUID`/`PGID` (linuxserver.io style) so files on disk aren't owned by root.
+- `/config` volume for logs, automatic backups, raw DAT files and cover art cache.
+- REST API with an API key (like the Arr apps). Password optional (defaults to none).
+
+## Data model
+
+- **System** (eg "Game Boy Advance") sits above romsets. It groups related DATs (No-Intro has several per console, eg GBA, GBA (e-Reader), GBA (Multiboot)) and maps to export identifiers (Analogue Pocket platform id, RetroArch folder name, BIOS files). The system is stored per game, with the romset's system as the default, so a custom romset can span systems.
+- **Romset** = one DAT, or a custom user-maintained DAT (hacks, translations, homebrew). One library per romset (like Sonarr: a series lives in one root folder).
+- **Game** = one DAT entry, made of one or more files (eg cue + bins). A game is owned only when all its files are present; partially owned games are shown as such. One checksum may match several games (they share the file via hardlinks). DAT `baddump` entries are matchable but flagged; `nodump` entries (no checksum) can never be owned and don't count toward progress.
+- **Wanted** (the Arr apps call it "monitored"; we say "wanted"): every game in a romset is wanted by default. The user can un-want games (eg search "FIFA", select all, un-want). Progress bar = owned / wanted.
+- **Collection** = a user-defined selection of games from any romsets and systems (eg "every Final Fantasy, NES to PS5", "Pocket favourites"). Owns no files, only references games; nothing on disk changes. Hand-picked or rule-based; 1G1R is a rule (see DATs & 1G1R). Downloads, exports and sync work on romsets or collections.
+- File paths are stored relative to their library root, so moving a library or restoring on a new host only changes the root path.
+- Old DAT versions are kept in the DB as history (cheap; no duplicate files on disk).
+
+## Files on disk
+
+- Human-accessible even when romArr isn't running: `<library>/<romset>/<Game Name>.<ext>`, flat per romset, named as in the DAT. No hash-named blobs, no hidden shared store.
+- File names are always sanitized: safe on exFAT/Windows, length limits, and names that differ only by case are disambiguated (exFAT/SMB are case-insensitive). Mostly a no-op for No-Intro/Redump names, but custom sets need it.
+- Storage format is chosen per romset, with defaults per system:
+    - Carts: TorrentZip or raw. TorrentZip-style zips (fixed timestamps, file order, compression) make the same ROM always give a byte-identical zip: needed for dedupe and hardlinks.
+    - CDs: CHD (`chdman createcd`). PS2 DVDs: CHD (`createdvd`).
+    - GameCube/Wii: RVZ (lossless, via `dolphin-tool`; raw until that is added).
+    - Very large discs (eg PS3): raw.
+    - Changing a romset's format runs a background repack job.
+- Headers (NES, FDS, Atari 7800, Lynx…): files are stored as dumped, header included, so they stay usable without romArr. Store checksums both with and without the header and match on either. Header detection follows clrmamepro's header skipper rules.
 - Discs: one stored item per DAT game. Redump lists each disc of a multi-disc game as its own game, so each disc is its own file (eg `Final Fantasy VII (USA) (Disc 1).chd`), flat in the romset folder. Discs are grouped by title for 1G1R and export, where an `.m3u` playlist is generated.
+    - CHD: record Redump track checksums at import. Store the original `.cue`/`.gdi` text in the DB, because a cue regenerated from a CHD usually differs and Redump checksums the cue too; this lets bin/cue exports match Redump exactly. Check early (M2) that `chdman` can recreate split per-track bins.
     - PBP (PS1 eboots) can't be matched against Redump (repacked/compressed, often not reproducible), so they go to Unmatched. Conversion maybe later.
-- MAME/arcade is out of scope for v1 (merged/split/non-merged sets are a project of their own).
-- Zips are TorrentZip-style (fixed timestamps, file order and compression) so the same ROM always gives byte-identical zips: needed for dedupe and hardlinks.
-- CHD: record Redump track checksums at import; bitrot check uses the stored file hash + `chdman verify`.
-- Container supports `PUID`/`PGID` (linuxserver.io style) so files on disk aren't owned by root.
+- Same ROM in several romsets: try a hardlink, fall back to a copy if that fails (different volume, or a filesystem like mergerfs/SMB that doesn't support it). Transparent to the user, like Sonarr. The DB tracks each placement and which physical file (inode) it shares. A hardlink requires identical bytes, so a ROM stored zipped in one romset and raw in another is two separate files.
+- Safe file operations: write to a temp folder on the same volume, verify the result (including decompressing zip/CHD), then rename into place atomically. Never delete a source before its copy is verified. File operations are journaled in the DB, so an interrupted operation is resumed or rolled back on start.
+- Deletes go to a recycle bin (per volume, emptied after N days), like Sonarr.
+- Check free space before imports, repacks and exports.
 - Library scan adopts files placed in romset folders by hand (identify by checksum, rename, track), like Sonarr's library import.
+
+## Import & matching
+
+- Hash CRC32, MD5, SHA-1 and SHA-256 in one read pass. Cache checksums by (path, size, mtime) so rescans don't hash everything again.
+- Match on SHA-1, then MD5, then CRC32 + size (some DATs only have CRC).
+- Archives are read with `7zz` (zip, 7z, rar). Pre-match using the CRC32 + size in archive listings before extracting anything. Limit nesting depth, never follow symlinks out of the scanned folder, reject entries with `..` paths. A source archive is only deleted if every file in it was imported or is already owned.
+- Importing a CHD means extracting it to temp to check its track checksums against Redump.
 - Import folder: a mounted `/import` volume that is processed automatically (wait until a file's size is stable before touching it). Option per import folder for what happens to imported files afterwards: delete, move to a processed folder, or leave.
-- Unmatched files (no checksum match in any romset) go to an Unmatched queue in the UI. User can assign to a custom romset (a custom romset is effectively a user-maintained DAT), ignore, or delete. Suggest likely matches by name (eg "looks like a patched Mother 3 (Japan)").
+- Unmatched files (no checksum match in any romset) go to an Unmatched queue in the UI. User can assign to a custom romset, ignore, or delete. Suggest likely matches by name (eg "looks like a patched Mother 3 (Japan)").
 - Browser uploads are fine without chunking (runs locally), but the UI points to the import folder / bulk scan for big files.
-- File names are always sanitized (safe on exFAT/Windows, length limits). Mostly a no-op for No-Intro/Redump names, but custom sets need it.
+- Patches (later): import `.ips`/`.bps`/`.ups`/`.xdelta` and apply them ourselves to the base ROM (BPS records the base CRC, so romArr can say "you're missing the base ROM"). The result goes into a custom romset with the base game and patch recorded; the patch file is kept so it can be re-applied.
+
+## DATs & 1G1R
+
+- Formats: Logiqx XML, clrmamepro text, and the No-Intro daily pack (a zip of all DATs). An uploaded DAT is recognized as an update of an existing romset by its header name.
+- DAT updates: match old -> new entries by checksum, rename files on disk to the new names (show a preview first, like Sonarr's rename preview). Games removed from the DAT are kept and flagged "no longer in DAT".
+- 1G1R: DATs group the same game into a parent + clones (regions, revisions). 1G1R keeps one per group by the user's region/language priority, prefers the latest revision, and skips betas/protos/demos. Group info comes from No-Intro "P/C XML" DATs; Redump DATs have none, so use Retool-style clone lists, falling back to grouping by title with tags stripped. Needs a parser for the No-Intro naming convention (regions, languages, Rev, Beta, Proto, Demo, Unl, …), which filters and GoodSet naming also use.
 - BIOS: tracked as "system files", separate from games (excluded from 1G1R, can always be included in exports). Sources: BIOS entries in No-Intro/Redump DATs, Redump BIOS DATs, and libretro's `System.dat` (libretro-database), which also gives the file names RetroArch expects -> export preset "RetroArch system folder".
-- REST API with an API key (like the Arr apps).
-- Tests use made-up files and made-up DATs. Never commit real ROMs.
+
+## Exports & sync
+
+- Browser download: streamed zip with ZIP64. Already-compressed files are stored in it without recompressing, so the size is known up front (progress bar, resumable). 7z exports need temp space.
+- Export to folder (a mounted `/export` volume) for big sets. Raw formats can be exported as hardlinks (instant).
+- Layout presets and naming conventions: see Web UI ramblings.
+- Sync profiles (later): keep an SD card or device folder in sync with a romset/collection + preset. romArr writes a manifest (eg `.romarr/manifest.json`) on the target and only ever touches files listed in it whose checksum still matches what it wrote, so saves and other files are never overwritten or deleted. Two clients:
+    - In the browser via the File System Access API (Chrome/Edge; needs localhost or HTTPS, eg `tailscale serve`).
+    - A small CLI that talks to the REST API, for other browsers and for running on the device itself (MiSTer, Linux handhelds, Steam Deck).
+
+## Integrity & backups
+
+- Bitrot check is incremental: files that have gone longest without a check go first, within a time window or GB budget, resumable. Uses the stored file's hash; CHDs also get `chdman verify`.
+- Automatic scheduled DB backups to `/config/backups` (keep last N), plus manual download. Restore remaps library root paths, then runs a verify scan.
+
+## UI
+
+- Activity page: running and queued jobs (cancel), history of what was imported when and from where, downloadable logs. Jobs have concurrency limits and priorities (user-initiated before scheduled) and resume after a restart.
+- Stats page: lifetime numbers (files processed, bytes read, duplicates avoided, space saved by compression, hardlinks and cleanups).
+- Cover art (optional, needs internet): libretro-thumbnails, whose images are named by No-Intro names, so matches are exact and no API key is needed. Fetch on demand from thumbnails.libretro.com, or import a downloaded system repo for offline use.
+
+## Testing
+
+- Tests use made-up files and made-up DATs. Never commit real ROMs or DATs.
+
+# Milestones
+
+- M0: Skeleton. Compose (app + Postgres), FastAPI, migrations, job worker, Vue shell, settings, `PUID`/`PGID`, `/config`, logs, amd64 + arm64 image.
+- M1: Systems, DAT import (Logiqx, clrmamepro, daily pack), romsets, wanted toggles, overview, search, game detail.
+- M2: Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
+- M3: Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
+- M4: Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
+- M5: Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
+- M6: Sync profiles, patches, cover art, RVZ, API key + password.
