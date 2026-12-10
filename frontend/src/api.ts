@@ -87,6 +87,9 @@ export interface AppSettings {
   region_priority: string[]
   language_priority: string[]
   recycle_bin_days: number
+  verify_interval_days: number
+  verify_gb_per_day: number
+  backup_keep: number
 }
 
 export interface Tool {
@@ -362,4 +365,27 @@ export function exportSpec(source: ExportSource, options: ExportOptions): string
   let bin = ''
   for (const b of bytes) bin += String.fromCharCode(b)
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+export interface Backup {
+  name: string
+  size: number
+  created_at: string
+}
+
+export interface BackupDetails {
+  name: string
+  created_at: string
+  app_version: string
+  counts: Record<string, number>
+  libraries: { id: number; name: string; path: string }[]
+}
+
+export async function uploadBackup(file: File): Promise<BackupDetails> {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch('/api/backups/upload', { method: 'POST', body: form })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(res.status, typeof data.detail === 'string' ? data.detail : res.statusText)
+  return data
 }

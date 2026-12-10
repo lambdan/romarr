@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BackupsCard from '../components/BackupsCard.vue'
 import { onMounted, ref } from 'vue'
 import { api, type AppSettings, type ImportFolder, type Library } from '../api'
 import { formatBytes } from '../format'
@@ -203,6 +204,20 @@ onMounted(async () => {
             <div id="recycle-help" class="form-text">Each library has its own <code>.romarr-recycle</code> folder. 0 keeps files forever.</div>
           </div>
           <div class="col-12 col-md-4">
+            <label for="verify-days" class="form-label small">Check every file for bitrot every (days)</label>
+            <input id="verify-days" v-model.number="settings.verify_interval_days" type="number" min="0" max="3650" class="form-control" aria-describedby="verify-help" />
+            <div id="verify-help" class="form-text">A daily check re-reads the files checked longest ago. 0 turns it off.</div>
+          </div>
+          <div class="col-12 col-md-4">
+            <label for="verify-gb" class="form-label small">Read at most per day (GB)</label>
+            <input id="verify-gb" v-model.number="settings.verify_gb_per_day" type="number" min="1" class="form-control" />
+          </div>
+          <div class="col-12 col-md-4">
+            <label for="backup-keep" class="form-label small">Daily database backups to keep</label>
+            <input id="backup-keep" v-model.number="settings.backup_keep" type="number" min="0" max="365" class="form-control" aria-describedby="backup-help" />
+            <div id="backup-help" class="form-text">In <code>/config/backups</code>. 0 turns daily backups off.</div>
+          </div>
+          <div class="col-12 col-md-4">
             <label for="concurrency" class="form-label small">Jobs that run at the same time</label>
             <input id="concurrency" v-model.number="settings.worker_concurrency" type="number" min="1" max="16" class="form-control" />
           </div>
@@ -217,4 +232,5 @@ onMounted(async () => {
       </span>
     </div>
   </form>
+  <BackupsCard />
 </template>

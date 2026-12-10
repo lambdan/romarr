@@ -17,6 +17,11 @@ COUNTERS = {
     "files_adopted": "Files adopted from library folders",
     "files_cleaned": "Files cleaned up after bulk scans",
     "bytes_cleaned": "Space freed by cleanups",
+    "files_verified": "Files verified",
+    "bytes_verified": "Data verified",
+    "bitrot_found": "Damaged files found",
+    "files_renamed": "Files renamed",
+    "games_repacked": "Games repacked",
 }
 
 

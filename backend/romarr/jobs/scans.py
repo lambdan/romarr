@@ -186,11 +186,25 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
         romsets = list(await session.scalars(stmt))
 
     missing = adopted = unmatched = 0
+    unreachable: list[str] = []
     for i, romset in enumerate(romsets):
         await ctx.progress(i / max(len(romsets), 1), f"Scanning {romset.name}")
         library: Library = romset.library
         root = Path(library.path)
         folder = root / romset.folder_name
+        if not await asyncio.to_thread(folder.is_dir):
+            # An unmounted volume or a wrong library path: don't forget every file.
+            async with ctx.session() as session:
+                has_files = await session.scalar(
+                    select(StoredFile.id)
+                    .join(Game, Game.id == StoredFile.game_id)
+                    .where(Game.romset_id == romset.id)
+                    .limit(1)
+                )
+            if has_files:
+                unreachable.append(romset.name)
+                log.warning("%s is missing: skipped (is the volume mounted?)", folder)
+            continue
         async with ctx.session() as session:
             stored = list(
                 await session.scalars(
@@ -242,6 +256,11 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
             await session.execute(delete(UnmatchedFile).where(UnmatchedFile.path.in_(stale)))
         await session.commit()
 
+    if unreachable:
+        raise FileNotFoundError(
+            f"Romset folder missing for {', '.join(unreachable)}: is the volume mounted and "
+            "the library path right? Nothing was forgotten."
+        )
     if not (missing or adopted or unmatched or stale) and not ctx.payload:
         return {"quiet": True}  # scheduled scan, nothing changed
     parts = [f"{adopted} files adopted"]

@@ -151,6 +151,13 @@ Private repo to start. Maybe public later.
 
 ## Integrity & backups
 
+- Implemented in M5:
+    - Bitrot check: a daily job reads files whose last check is older than the interval (default 90 days), oldest first, up to a GB budget per day. "Check files" on a romset checks all of it now. Newly placed files count as verified. A damaged file goes to the recycle bin and the game becomes missing (so a good copy can be imported); it shows in the import history as source "verify".
+    - Library scans refuse to forget files when a romset folder is missing (unmounted volume, wrong path after a restore).
+    - DAT updates never rename files by themselves: the romset page shows a rename preview and a "Rename files" button. Plain renames are hardlink + unlink (or a rename for case-only changes); TorrentZips whose member names changed are rebuilt.
+    - Changing a romset's storage format shows "Repack N games". Renames and repacks reuse the import pipeline in a replace mode: the game's own files are the input, the new files are placed and verified, then the old ones go to the recycle bin. CHD -> raw restores the original cue text. Repacks don't appear in the import history.
+    - Backups are a zip of JSON lines per table (not pg_dump, so independent of the Postgres version; older backups restore into newer schemas by column name). Jobs, the checksum cache and the file-op journal are left out. Daily, keep the last 7. Restore replaces everything, asks for each library's folder, then queues a library scan of every library.
+
 - Bitrot check is incremental: files that have gone longest without a check go first, within a time window or GB budget, resumable. Uses the stored file's hash; CHDs also get `chdman verify`.
 - Automatic scheduled DB backups to `/config/backups` (keep last N), plus manual download. Restore remaps library root paths, then runs a verify scan.
 
@@ -187,5 +194,5 @@ Notes:
 - M2 (done): Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
 - M3 (done): Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
 - M4 (done): Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
-- M5: Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
+- M5 (done): Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
 - M6: Sync profiles, patches, cover art, RVZ, API key + password.

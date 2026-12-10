@@ -11,6 +11,7 @@ from romarr.catalog import GameFilter, apply_filter, counts_query, name_matches
 from romarr.dats.importer import get_or_create_system
 from romarr.db import SessionDep
 from romarr.importing.formats import RomsetFormat
+from romarr.importing.layout import plan_renames, plan_repacks
 from romarr.jobs import PRIORITY_USER, enqueue
 from romarr.models import DatVersion, Game, Library, Rom, Romset, RomsetKind, StoredFile, System
 from romarr.naming import sanitize_filename, unique_name
@@ -280,4 +281,64 @@ async def scan_romset(romset_id: int, session: SessionDep) -> JobOut:
     """Adopt files put in this romset's folder by hand, and forget files deleted by hand."""
     await _get_romset(session, romset_id)
     job = await enqueue(session, "library.scan", {"romset_id": romset_id}, PRIORITY_USER)
+    return job_out(job)
+
+
+class PlannedChange(BaseModel):
+    game_id: int
+    game: str
+    moves: list[dict[str, str]]
+    rebuild: bool
+
+
+class ChangePlan(BaseModel):
+    total: int
+    items: list[PlannedChange]  # the first 500
+
+
+class RenameRequest(BaseModel):
+    game_ids: list[int] | None = None
+
+
+@router.get("/{romset_id}/renames")
+async def preview_renames(romset_id: int, session: SessionDep) -> ChangePlan:
+    """Files whose names no longer match the DAT (eg after a DAT update)."""
+    romset = await _get_romset(session, romset_id)
+    changes = await plan_renames(session, romset)
+    return ChangePlan(
+        total=len(changes), items=[PlannedChange(**c.as_dict()) for c in changes[:500]]
+    )
+
+
+@router.post("/{romset_id}/renames", status_code=202)
+async def apply_renames(romset_id: int, body: RenameRequest, session: SessionDep) -> JobOut:
+    await _get_romset(session, romset_id)
+    payload: dict = {"romset_id": romset_id}
+    if body.game_ids:
+        payload["game_ids"] = body.game_ids
+    return job_out(await enqueue(session, "library.rename", payload, PRIORITY_USER))
+
+
+@router.get("/{romset_id}/repack")
+async def preview_repack(romset_id: int, session: SessionDep) -> ChangePlan:
+    """Owned games not stored in the romset's storage format."""
+    romset = await _get_romset(session, romset_id)
+    changes = await plan_repacks(session, romset)
+    return ChangePlan(
+        total=len(changes), items=[PlannedChange(**c.as_dict()) for c in changes[:500]]
+    )
+
+
+@router.post("/{romset_id}/repack", status_code=202)
+async def repack(romset_id: int, session: SessionDep) -> JobOut:
+    await _get_romset(session, romset_id)
+    job = await enqueue(session, "library.repack", {"romset_id": romset_id}, PRIORITY_USER)
+    return job_out(job)
+
+
+@router.post("/{romset_id}/verify", status_code=202)
+async def verify_romset(romset_id: int, session: SessionDep) -> JobOut:
+    """Check every file of the romset for bitrot now."""
+    await _get_romset(session, romset_id)
+    job = await enqueue(session, "library.verify", {"romset_id": romset_id}, PRIORITY_USER)
     return job_out(job)

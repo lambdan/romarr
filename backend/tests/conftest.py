@@ -3,7 +3,9 @@ from scratch for each test session and emptied before each test."""
 
 import asyncio
 import os
+import shutil
 import tempfile
+from pathlib import Path
 
 os.environ.setdefault(
     "ROMARR_DATABASE_URL", "postgresql+asyncpg://romarr:romarr@localhost:5432/romarr_test"
@@ -52,6 +54,7 @@ def database() -> None:
 
 @pytest.fixture(autouse=True)
 async def clean_tables(database: None) -> None:
+    shutil.rmtree(Path(os.environ["ROMARR_CONFIG_DIR"]) / "backups", ignore_errors=True)
     async with get_engine().begin() as conn:
         await conn.execute(
             text(
@@ -74,3 +77,12 @@ async def run_queued_jobs() -> None:
     worker = Worker()
     while (claimed := await worker.claim()) is not None:
         await worker.execute(*claimed)
+
+
+@pytest.fixture
+async def lib(client, tmp_path) -> Path:
+    root = tmp_path / "roms"
+    root.mkdir()
+    r = await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
+    assert r.status_code == 201, r.text
+    return root
