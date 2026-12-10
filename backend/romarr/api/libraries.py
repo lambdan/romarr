@@ -6,7 +6,9 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from romarr.api.jobs import JobOut, job_out
 from romarr.db import SessionDep
+from romarr.jobs import PRIORITY_USER, enqueue
 from romarr.libraries import check_library_path
 from romarr.models import Library
 
@@ -87,3 +89,12 @@ async def delete_library(library_id: int, session: SessionDep) -> Response:
     await session.delete(library)
     await session.commit()
     return Response(status_code=204)
+
+
+@router.post("/{library_id}/scan", status_code=202)
+async def scan_library(library_id: int, session: SessionDep) -> JobOut:
+    """Adopt files put in romset folders by hand, and forget files deleted by hand."""
+    if await session.get(Library, library_id) is None:
+        raise HTTPException(404, "Library not found")
+    job = await enqueue(session, "library.scan", {"library_id": library_id}, PRIORITY_USER)
+    return job_out(job)

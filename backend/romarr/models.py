@@ -311,3 +311,12 @@ class UnmatchedFile(Base):
     hashes: Mapped[dict[str, Any]] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(20), default=UnmatchedStatus.PENDING)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Stat(Base):
+    """Lifetime counters for the Stats page (files processed, bytes saved, ...)."""
+
+    __tablename__ = "stats"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[int] = mapped_column(BigInteger, default=0)

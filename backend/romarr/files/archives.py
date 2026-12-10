@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from romarr.tools import find_executable
@@ -14,6 +15,55 @@ CHUNK = 1024 * 1024
 
 class ArchiveError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Member:
+    name: str
+    size: int
+    crc32: str | None  # lowercase hex; None when the listing has none (eg solid 7z dirs)
+
+
+def list_members(archive: Path) -> list[Member] | None:
+    """What's in an archive, from its listing (no extraction). None if it can't be listed."""
+    if archive.suffix.lower() == ".zip":
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                return [
+                    Member(i.filename, i.file_size, f"{i.CRC:08x}")
+                    for i in zf.infolist()
+                    if not i.is_dir()
+                ]
+        except (zipfile.BadZipFile, OSError):
+            pass
+    exe = find_executable("7-Zip")
+    if exe is None:
+        return None
+    proc = subprocess.run(
+        [exe, "l", "-slt", "-ba", "-p-", "--", str(archive)],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    members = []
+    for block in proc.stdout.split("\n\n"):
+        fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+        if (
+            "Path" not in fields
+            or fields.get("Folder") == "+"
+            or "D" in fields.get("Attributes", "")
+        ):
+            continue
+        try:
+            size = int(fields.get("Size") or 0)
+        except ValueError:
+            continue
+        crc = fields.get("CRC") or None
+        members.append(Member(fields["Path"], size, crc.lower() if crc else None))
+    return members
 
 
 def is_archive(path: Path) -> bool:
@@ -33,12 +83,12 @@ def _safe_member(name: str) -> PurePosixPath | None:
     return pure
 
 
-def _extract_zip(archive: Path, dest: Path) -> list[Path]:
+def _extract_zip(archive: Path, dest: Path, only: set[str] | None = None) -> list[Path]:
     out = []
     with zipfile.ZipFile(archive) as zf:
         for info in zf.infolist():
             rel = _safe_member(info.filename)
-            if rel is None:
+            if rel is None or (only is not None and info.filename not in only):
                 continue
             # Skip symlinks stored in the zip (unix mode in the high bits).
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
@@ -80,12 +130,13 @@ def _extract_7z(archive: Path, dest: Path) -> list[Path]:
     return out
 
 
-def extract(archive: Path, dest: Path) -> list[Path]:
-    """Extract every file in the archive into dest. Returns the extracted files."""
+def extract(archive: Path, dest: Path, only: set[str] | None = None) -> list[Path]:
+    """Extract the files in the archive into dest (for zips, only the members named in `only`,
+    if given; other formats are extracted whole). Returns the extracted files."""
     dest.mkdir(parents=True, exist_ok=True)
     if archive.suffix.lower() == ".zip":
         try:
-            return sorted(_extract_zip(archive, dest))
+            return sorted(_extract_zip(archive, dest, only))
         except (zipfile.BadZipFile, NotImplementedError):
             # Unsupported compression (eg Deflate64) or damaged: let 7-Zip try.
             shutil.rmtree(dest, ignore_errors=True)

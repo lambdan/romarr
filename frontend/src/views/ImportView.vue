@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, uploadFiles, type AppSettings, type Job } from '../api'
+import BulkScans from '../components/BulkScans.vue'
 import ImportHistory from '../components/ImportHistory.vue'
 import { formatBytes } from '../format'
 
@@ -132,6 +133,8 @@ onUnmounted(() => window.clearTimeout(timer))
       <p v-else class="small mb-0">No import folders.</p>
     </div>
   </section>
+
+  <BulkScans />
 
   <h2 class="h5">Recent imports</h2>
   <ImportHistory :limit="50" />

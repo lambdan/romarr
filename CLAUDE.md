@@ -110,6 +110,10 @@ Private repo to start. Maybe public later.
     - Unmatched files from uploads and archives move to `/config/unmatched`. Loose files in an import folder stay where they are and are only referenced.
     - Import folders default to `/import`, leaving files in place. A file is skipped once it has a history row with the same path, size and mtime.
     - Scheduled checks that find nothing delete their own job row, so Activity isn't flooded.
+- Implemented in M3:
+    - Bulk scan leaves files in place and imports in batches (500 files / 8 GB), so temp space stays bounded. Archive members are pre-matched by CRC32 + size from the listing, and only matching members are extracted. Headered extensions and nested archives/CHDs are always extracted. Unmatched files aren't queued unless asked. Afterwards the summary offers "delete duplicates" and "delete everything now in the library"; files changed since the scan are skipped.
+    - Library scan (per romset, per library, and every 12 h) forgets files deleted by hand and adopts untracked files in romset folders. Adoption hardlinks the source into place instead of copying it, and leftovers (duplicates, originals of repacked files) go to the recycle bin. Files changed in the last 60 s are left for the next scan.
+    - Stats: lifetime counters live in a `stats` table. Library storage counts hardlinked files once (by device + inode).
 
 - Hash CRC32, MD5, SHA-1 and SHA-256 in one read pass. Cache checksums by (path, size, mtime) so rescans don't hash everything again.
 - Match on SHA-1, then MD5, then CRC32 + size (some DATs only have CRC).
@@ -172,7 +176,7 @@ Notes:
 - M0 (done): Skeleton. Compose (app + Postgres), FastAPI, migrations, job worker, Vue shell, settings, `PUID`/`PGID`, `/config`, logs, amd64 + arm64 image.
 - M1 (done): Systems, DAT import (Logiqx, clrmamepro, daily pack), romsets, wanted toggles, overview, search, game detail.
 - M2 (done): Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
-- M3: Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
+- M3 (done): Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
 - M4: Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
 - M5: Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
 - M6: Sync profiles, patches, cover art, RVZ, API key + password.

@@ -33,7 +33,7 @@ from sqlalchemy.orm import selectinload
 from romarr.config import get_config
 from romarr.files import archives, chd
 from romarr.files.hashing import Hashes, hash_file, sha1_file
-from romarr.files.ops import copy_file, new_temp_path, place, remove_stored
+from romarr.files.ops import copy_file, new_temp_path, place, recycle, remove_stored
 from romarr.files.torrentzip import TooLargeForZip, ZipMember, write_torrentzip
 from romarr.importing.formats import is_sheet, resolve_format
 from romarr.importing.matching import (
@@ -58,10 +58,29 @@ from romarr.models import (
     UnmatchedFile,
 )
 from romarr.naming import sanitize_filename, unique_name
+from romarr.stats import bump
 
 log = logging.getLogger(__name__)
 
 MAX_ARCHIVE_DEPTH = 2
+BATCH_FILES = 500
+BATCH_BYTES = 8 * 1024**3
+# Always extracted when pre-matching: headered ROMs (the DAT may list the headerless CRC),
+# and nested archives/CHDs (their own CRC means nothing).
+ALWAYS_EXTRACT = (
+    ".nes",
+    ".fds",
+    ".a78",
+    ".lnx",
+    ".smc",
+    ".sfc",
+    ".swc",
+    ".fig",
+    ".zip",
+    ".7z",
+    ".rar",
+    ".chd",
+)
 FREE_SPACE_MARGIN = 100 * 1024 * 1024
 HIDDEN_PREFIXES = (".", "@eaDir", "#recycle")
 
@@ -77,6 +96,7 @@ class After(StrEnum):
     LEAVE = "leave"
     MOVE = "move"
     DELETE = "delete"
+    RECYCLE = "recycle"  # library scan: leftovers go to the library's recycle bin
 
 
 def work_root() -> Path:
@@ -96,6 +116,8 @@ class Source:
     mtime_ns: int | None = None
     candidates: list["Candidate"] = field(default_factory=list)
     error: str | None = None
+    # Archive members skipped by pre-matching (their CRC32 + size matches no ROM).
+    skipped: list[str] = field(default_factory=list)
 
 
 @dataclass(eq=False)
@@ -134,6 +156,9 @@ class ImportSummary:
     unmatched: int = 0
     failed: int = 0
     games: list[int] = field(default_factory=list)
+    files: int = 0  # files looked at, including archive members
+    sources: int = 0  # files as found (an archive counts once)
+    bytes_read: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -143,6 +168,9 @@ class ImportSummary:
             "unmatched": self.unmatched,
             "failed": self.failed,
             "games": len(self.games),
+            "files": self.files,
+            "sources": self.sources,
+            "bytes_read": self.bytes_read,
         }
 
     def message(self) -> str:
@@ -196,6 +224,10 @@ class Importer:
         progress: Progress | None = None,
         use_cache: bool = True,
         root: Path | None = None,
+        prematch: bool = False,
+        queue_unmatched: str = "all",
+        adopt: bool = False,
+        recycle_root: Path | None = None,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.source_kind = source_kind
@@ -205,27 +237,58 @@ class Importer:
         self._progress = progress
         self.use_cache = use_cache
         self.root = root  # the import folder: emptied subfolders are removed up to here
+        # Skip archive members whose CRC32 + size (from the listing) match no ROM.
+        self.prematch = prematch
+        # Which unmatched files go to the queue: all, loose (not from archives) or none.
+        self.queue_unmatched = queue_unmatched
+        # Library scan: sources are in the library, so link them into place instead of copying.
+        self.adopt = adopt
+        self.recycle_root = recycle_root  # library root, for After.RECYCLE
+        self.placed: set[Path] = set()
+        self._batch = (0, 1)
         self.work = work_root() / f"import-{uuid.uuid4().hex}"
         self.summary = ImportSummary()
 
     async def progress(self, fraction: float | None, message: str | None) -> None:
         if self._progress:
+            if fraction is not None:
+                i, n = self._batch
+                fraction = (i + fraction) / n
             await self._progress(fraction, message)
 
     async def run(self, files: list[Path]) -> ImportSummary:
+        """Import in batches, so a big scan never extracts everything at once. A multi-file
+        game split over two batches is stored partly, then completed: same result."""
+        batches = _batches(files)
         async with _IMPORT_LOCK:
-            try:
-                return await self._run(files)
-            finally:
-                await asyncio.to_thread(shutil.rmtree, self.work, True)
+            for i, batch in enumerate(batches):
+                self._batch = (i, len(batches))
+                try:
+                    await self._run(batch)
+                finally:
+                    await asyncio.to_thread(shutil.rmtree, self.work, True)
+        async with self.sessionmaker() as session:
+            await bump(
+                session,
+                files_processed=self.summary.files,
+                bytes_read=self.summary.bytes_read,
+                games_imported=len(self.summary.games),
+                duplicates_found=self.summary.duplicate,
+                files_adopted=self.summary.imported + self.summary.partial if self.adopt else 0,
+            )
+            await session.commit()
+        return self.summary
 
     async def _run(self, files: list[Path]) -> ImportSummary:
         sources = [Source(path=p) for p in files]
+        self.summary.sources += len(sources)
         await self.progress(0.0, f"Reading {len(sources)} files")
-        for i, source in enumerate(sources):
-            await self.progress(0.3 * i / max(len(sources), 1), f"Reading {source.path.name}")
-            await self._expand(source)
+        async with self.sessionmaker() as session:
+            for i, source in enumerate(sources):
+                await self.progress(0.3 * i / max(len(sources), 1), f"Reading {source.path.name}")
+                await self._expand(session, source)
         candidates = [c for s in sources for c in s.candidates]
+        self.summary.files += len(candidates) + sum(len(s.skipped) for s in sources)
 
         total = sum(c.path.stat().st_size for c in candidates) or 1
         done = 0
@@ -257,26 +320,42 @@ class Importer:
 
     # -- expanding sources ---------------------------------------------------------------
 
-    async def _expand(self, source: Source, depth: int = 0) -> None:
+    async def _expand(self, session: AsyncSession, source: Source) -> None:
         try:
             st = await asyncio.to_thread(source.path.stat)
             source.size, source.mtime_ns = st.st_size, st.st_mtime_ns
-            source.candidates = await self._expand_file(source, source.path, source.path.name, 0)
+            source.candidates = await self._expand_file(
+                session, source, source.path, source.path.name, 0
+            )
         except (archives.ArchiveError, chd.ChdError, OSError) as exc:
             source.error = str(exc)
             source.candidates = []
 
     async def _expand_file(
-        self, source: Source, path: Path, name: str, depth: int, extracted: bool = False
+        self,
+        session: AsyncSession,
+        source: Source,
+        path: Path,
+        name: str,
+        depth: int,
+        extracted: bool = False,
     ) -> list[Candidate]:
         lower = path.name.lower()
         if archives.is_archive(path) and depth < MAX_ARCHIVE_DEPTH:
+            only = None
+            if self.prematch:
+                only, skipped = await self._prematch(session, path)
+                source.skipped += [f"{name}/{m}" for m in skipped]
+                if only is not None and not only:
+                    return []
             dest = self.work / uuid.uuid4().hex
-            members = await asyncio.to_thread(archives.extract, path, dest)
+            members = await asyncio.to_thread(archives.extract, path, dest, only)
             out = []
             for m in members:
                 rel = m.relative_to(dest).as_posix()
-                out += await self._expand_file(source, m, f"{name}/{rel}", depth + 1, True)
+                if only is not None and rel not in only:
+                    continue  # 7z extracts everything; ignore what pre-matching ruled out
+                out += await self._expand_file(session, source, m, f"{name}/{rel}", depth + 1, True)
             return out
         if lower.endswith(".chd") and depth < MAX_ARCHIVE_DEPTH:
             dest = self.work / uuid.uuid4().hex
@@ -287,8 +366,39 @@ class Importer:
             ]
         return [Candidate(source, path, name, extracted=extracted)]
 
+    async def _prematch(
+        self, session: AsyncSession, archive: Path
+    ) -> tuple[set[str] | None, list[str]]:
+        """Members worth extracting, judged by CRC32 + size from the archive listing.
+        Returns (None, []) when the archive can't be listed: then everything is extracted."""
+        members = await asyncio.to_thread(archives.list_members, archive)
+        if members is None:
+            return None, []
+        crcs = {m.crc32 for m in members if m.crc32}
+        known: set[tuple[str, int | None]] = set()
+        crc_list = list(crcs)
+        for i in range(0, len(crc_list), 2000):
+            rows = await session.execute(
+                select(Rom.crc32, Rom.size).where(Rom.crc32.in_(crc_list[i : i + 2000]))
+            )
+            known.update((crc, size) for crc, size in rows)
+        only, skipped = set(), []
+        for m in members:
+            lower = m.name.lower()
+            if (
+                m.crc32 is None
+                or lower.endswith(ALWAYS_EXTRACT)
+                or (m.crc32, m.size) in known
+                or (m.crc32, None) in known
+            ):
+                only.add(m.name.replace("\\", "/"))
+            else:
+                skipped.append(m.name)
+        return only, skipped
+
     async def _hash(self, session: AsyncSession, c: Candidate) -> Hashes:
         if c.extracted or not self.use_cache:
+            self.summary.bytes_read += await asyncio.to_thread(lambda: c.path.stat().st_size)
             return await asyncio.to_thread(hash_file, c.path)
         st = await asyncio.to_thread(c.path.stat)
         key = str(c.path)
@@ -296,6 +406,7 @@ class Importer:
         if cached and cached.size == st.st_size and cached.mtime_ns == st.st_mtime_ns:
             return Hashes.from_json(cached.hashes)
         hashes = await asyncio.to_thread(hash_file, c.path)
+        self.summary.bytes_read += hashes.size
         await session.merge(
             HashCache(path=key, size=st.st_size, mtime_ns=st.st_mtime_ns, hashes=hashes.to_json())
         )
@@ -415,15 +526,26 @@ class Importer:
         source: Path,
         sha1: str,
         data: dict[str, Any],
+        extracted: bool = False,
     ) -> None:
         """Place one raw file: hardlink an identical one, else copy, verify and rename."""
         data = {**data, "sha1": sha1}
+        root = Path(library.path)
+        self.placed.add(root / rel)
         twin = await self._twin(session, library, sha1)
-        if twin is not None and (twin.resolve() != (Path(library.path) / rel).resolve()):
+        if twin is not None and (twin.resolve() != (root / rel).resolve()):
             await place(session, library, rel, data, link_from=twin)
             return
-        root = Path(library.path)
         tmp = new_temp_path(root, PurePosixPath(rel).suffix)
+        if self.adopt and not extracted:
+            # The source is already in this library: link it into place (no copy). The
+            # source name is removed afterwards, so this is a rename that can't lose data.
+            try:
+                await asyncio.to_thread(os.link, source, tmp)
+                await place(session, library, rel, data, temp=tmp)
+                return
+            except OSError:
+                pass
 
         def copy_and_check() -> None:
             copy_file(source, tmp)
@@ -459,7 +581,8 @@ class Importer:
                 rel,
                 c.path,
                 c.hashes.sha1,
-                {
+                extracted=c.extracted,
+                data={
                     "game_id": game.id,
                     "format": StoredFormat.RAW,
                     "contents": [content_entry(rom.name, c.hashes)],
@@ -531,6 +654,7 @@ class Importer:
         contents: list[dict[str, Any]],
         sheets: dict[str, str] | None,
     ) -> None:
+        self.placed.add(Path(library.path) / rel)
         sha1 = await asyncio.to_thread(sha1_file, tmp)
         data = {
             "game_id": game.id,
@@ -603,6 +727,10 @@ class Importer:
 
     async def _unmatched(self, session: AsyncSession, c: Candidate) -> None:
         assert c.hashes is not None
+        c.result = ImportResult.UNMATCHED
+        c.message = "No game in any romset has this checksum"
+        if self.queue_unmatched == "none" or (self.queue_unmatched == "loose" and c.extracted):
+            return
         keep_in_place = not c.extracted and self.source_kind != "upload"
         existing = await session.scalar(
             select(UnmatchedFile).where(UnmatchedFile.path == str(c.path))
@@ -634,8 +762,6 @@ class Importer:
                     hashes=c.hashes.to_json(),
                 )
             )
-        c.result = ImportResult.UNMATCHED
-        c.message = "No game in any romset has this checksum"
         await session.commit()
 
     async def _finish_sources(self, session: AsyncSession, sources: list[Source]) -> None:
@@ -648,6 +774,19 @@ class Importer:
                 "source_size": source.size,
                 "source_mtime_ns": source.mtime_ns,
             }
+            if source.skipped:
+                self.summary.unmatched += len(source.skipped)
+                session.add(
+                    ImportEvent(
+                        **common,
+                        name=source.path.name,
+                        result=ImportResult.UNMATCHED,
+                        message=f"{len(source.skipped)} file(s) inside match no game "
+                        "(not extracted)",
+                    )
+                )
+                if not source.candidates:
+                    continue
             if source.error or not source.candidates:
                 self.summary.failed += 1
                 session.add(
@@ -677,7 +816,7 @@ class Importer:
                         message=c.message,
                     )
                 )
-            if all(c.result in handled for c in source.candidates):
+            if not source.skipped and all(c.result in handled for c in source.candidates):
                 # Everything in it is in the library now: it left the Unmatched queue if it
                 # was there, and the import folder's "after" setting applies.
                 await session.execute(
@@ -688,11 +827,16 @@ class Importer:
         await session.commit()
 
     def _apply_after(self, path: Path) -> None:
+        if path in self.placed:
+            return  # adopted in place: this is now the library's copy
         try:
             if self.after == After.DELETE:
                 path.unlink(missing_ok=True)
                 if self.root is not None:
                     _remove_empty_dirs(path.parent, self.root)
+            elif self.after == After.RECYCLE and self.recycle_root is not None:
+                if path.exists():
+                    recycle(self.recycle_root, path)
             elif self.after == After.MOVE and self.move_to is not None:
                 self.move_to.mkdir(parents=True, exist_ok=True)
                 target = self.move_to / path.name
@@ -701,6 +845,28 @@ class Importer:
                 shutil.move(path, target)
         except OSError:
             log.warning("Could not clean up %s", path, exc_info=True)
+
+
+def _batches(files: list[Path]) -> list[list[Path]]:
+    """Split into batches of at most BATCH_FILES files or about BATCH_BYTES, keeping each
+    folder's files together where possible (cue + bins)."""
+    out: list[list[Path]] = []
+    current: list[Path] = []
+    size = 0
+    for f in files:
+        try:
+            fsize = f.stat().st_size
+        except OSError:
+            fsize = 0
+        full = len(current) >= BATCH_FILES or size + fsize > BATCH_BYTES
+        if current and full and f.parent != current[-1].parent:
+            out.append(current)
+            current, size = [], 0
+        current.append(f)
+        size += fsize
+    if current:
+        out.append(current)
+    return out or [[]]
 
 
 def _remove_empty_dirs(folder: Path, root: Path) -> None:

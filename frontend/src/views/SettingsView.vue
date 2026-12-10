@@ -47,6 +47,15 @@ async function addLibrary() {
   }
 }
 
+async function scanLibrary(library: Library) {
+  try {
+    await api.post(`/libraries/${library.id}/scan`, {})
+    settingsMessage.value = { ok: true, text: `Scanning ${library.name}: see Activity` }
+  } catch (e) {
+    libraryError.value = (e as Error).message
+  }
+}
+
 async function removeLibrary(library: Library) {
   if (!confirm(`Remove the library "${library.name}" from romArr? Files on disk are not touched.`)) return
   try {
@@ -107,6 +116,7 @@ onMounted(async () => {
               </td>
               <td>{{ formatBytes(lib.check.free_bytes) }}</td>
               <td class="text-end">
+                <button class="btn btn-sm btn-outline-secondary me-1" type="button" :title="`Adopt files put in ${lib.name}'s romset folders by hand`" @click="scanLibrary(lib)">Scan</button>
                 <button class="btn btn-sm btn-outline-danger" type="button" @click="removeLibrary(lib)">Remove</button>
               </td>
             </tr>
