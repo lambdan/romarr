@@ -208,7 +208,7 @@ async def test_uploaded_backup_must_be_a_backup(client, lib):
     assert (await client.get("/api/backups")).json() == []
 
 
-async def test_scheduled_check_verifies_one_due_file(client, lib):
+async def test_scheduled_check_verifies_a_batch_of_due_files(client, lib, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
     from sqlalchemy import select, update
@@ -238,8 +238,12 @@ async def test_scheduled_check_verifies_one_due_file(client, lib):
             rows = await session.scalars(select(StoredFile.verified_at))
             return sum(1 for v in rows if v < datetime.now(UTC) - timedelta(days=90))
 
+    from romarr.jobs import library
+
+    monkeypatch.setattr(library, "TICK_BYTES", len(ALPHA) + len(BETA) - 1)
     await scheduled_run()
-    assert await due() == 1  # one file per run
+    assert await due() == 1  # the byte limit stops the batch (but one file always goes)
+    monkeypatch.setattr(library, "TICK_BYTES", 1024**3)
     await scheduled_run()
     assert await due() == 0
     await scheduled_run()  # nothing due: nothing read
