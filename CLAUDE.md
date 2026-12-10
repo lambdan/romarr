@@ -68,6 +68,7 @@ Private repo to start. Maybe public later.
 - `PUID`/`PGID` (linuxserver.io style) so files on disk aren't owned by root.
 - `/config` volume for logs, automatic backups, raw DAT files and cover art cache.
 - REST API with an API key (like the Arr apps). Password optional (defaults to none).
+    - Implemented in M6: the API key is generated on first start and always accepted (`X-Api-Key` header or `apikey` query). With no password everything is open; with one, `/api` needs a login cookie (signed, 30 days) or the key. `/api/auth/*` and `/api/system/status` stay open. Changing the password logs out other browsers. Forgot it: `romarr reset-password` in the container. Password hash (scrypt) and key live in the settings table, so backups carry them.
 
 ## Data model
 

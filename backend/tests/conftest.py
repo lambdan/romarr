@@ -55,6 +55,9 @@ def database() -> None:
 @pytest.fixture(autouse=True)
 async def clean_tables(database: None) -> None:
     shutil.rmtree(Path(os.environ["ROMARR_CONFIG_DIR"]) / "backups", ignore_errors=True)
+    from romarr.auth import _cache
+
+    _cache.clear()
     async with get_engine().begin() as conn:
         await conn.execute(
             text(

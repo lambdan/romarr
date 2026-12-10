@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { api, type UnmatchedPage } from './api'
 import { usePolling } from './polling'
@@ -10,6 +10,7 @@ const search = ref('')
 
 const unmatched = ref(0)
 usePolling(async () => {
+  if (route.meta.bare) return
   unmatched.value = (await api.get<UnmatchedPage>('/unmatched?limit=1&suggest=false')).total
 }, 15000)
 
@@ -24,6 +25,13 @@ const nav = [
   { to: '/settings', label: 'Settings' },
   { to: '/system', label: 'System' },
 ]
+
+// Any API call answered with 401 (a password is set and this browser isn't logged in).
+function toLogin() {
+  if (route.path !== '/login') router.push({ path: '/login', query: { next: route.fullPath } })
+}
+onMounted(() => window.addEventListener('romarr:login', toLogin))
+onUnmounted(() => window.removeEventListener('romarr:login', toLogin))
 
 function submitSearch() {
   const q = search.value.trim()
@@ -40,7 +48,8 @@ watch(
 </script>
 
 <template>
-  <div class="d-flex flex-wrap min-vh-100">
+  <main v-if="route.meta.bare" class="content mx-auto"><RouterView /></main>
+  <div v-else class="d-flex flex-wrap min-vh-100">
     <nav class="sidebar" aria-label="Main">
       <div class="brand">rom<span>Arr</span></div>
       <form role="search" class="mb-3 px-1" @submit.prevent="submitSearch">

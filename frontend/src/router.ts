@@ -17,6 +17,7 @@ export const router = createRouter({
     { path: '/activity', component: () => import('./views/ActivityView.vue'), meta: { title: 'Activity', nav: '/activity' } },
     { path: '/settings', component: () => import('./views/SettingsView.vue'), meta: { title: 'Settings', nav: '/settings' } },
     { path: '/system', component: () => import('./views/SystemView.vue'), meta: { title: 'System', nav: '/system' } },
+    { path: '/login', component: () => import('./views/LoginView.vue'), meta: { title: 'Log in', bare: true } },
     { path: '/:pathMatch(.*)*', component: () => import('./views/NotFoundView.vue'), meta: { title: 'Not found' } },
   ],
 })

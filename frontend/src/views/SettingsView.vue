@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import BackupsCard from '../components/BackupsCard.vue'
+import SecurityCard from '../components/SecurityCard.vue'
 import { onMounted, ref } from 'vue'
 import { api, type AppSettings, type ImportFolder, type Library } from '../api'
 import { formatBytes } from '../format'
@@ -233,5 +234,6 @@ onMounted(async () => {
       </span>
     </div>
   </form>
+  <SecurityCard />
   <BackupsCard />
 </template>
