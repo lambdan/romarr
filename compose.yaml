@@ -1,0 +1,34 @@
+# romArr + Postgres. Start with: docker compose up -d   then open http://localhost:6464
+services:
+  romarr:
+    build: .
+    image: romarr:latest
+    ports:
+      - "6464:6464"
+    environment:
+      PUID: 1000 # user and group that own the files romArr writes
+      PGID: 1000
+      ROMARR_DATABASE_URL: postgresql+asyncpg://romarr:romarr@db:5432/romarr
+    volumes:
+      - ./data/config:/config # logs, backups
+      - ./data/roms:/roms # a library: add /roms in Settings
+      - ./data/import:/import # drop files here to import them (coming later)
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: romarr
+      POSTGRES_PASSWORD: romarr
+      POSTGRES_DB: romarr
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U romarr -d romarr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped

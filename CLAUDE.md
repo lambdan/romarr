@@ -142,9 +142,25 @@ Private repo to start. Maybe public later.
 
 - Tests use made-up files and made-up DATs. Never commit real ROMs or DATs.
 
+# Development
+
+Commands are in README.md. Layout:
+
+- `backend/romarr/`: FastAPI app (`main.py`, `api/`), SQLAlchemy models (`models.py`), Alembic migrations (`migrations/versions/`, run automatically on start), background worker (`worker.py`) and job kinds (`jobs/`, register with `@job_kind`). `romarr run` starts the web server and the worker in one process.
+- `frontend/`: Vue 3 + Vite + Bootstrap 5 (dark theme in `src/style.css`), views in `src/views/`.
+- `Dockerfile`, `compose.yaml` (app + Postgres), `compose.dev.yaml` (Postgres only, for dev and tests), `docker/entrypoint.sh` (PUID/PGID/UMASK).
+
+Notes:
+
+- Tests need Postgres from `compose.dev.yaml`; they recreate a `romarr_test` database each run.
+- Jobs report progress with `await ctx.progress(...)`, which is also where cancellation is noticed. Jobs interrupted by a restart are requeued, so job handlers must be safe to run again.
+- Debian's `7zip` package installs 7-Zip as `7z` (upstream name `7zz`); `romarr.tools` accepts either.
+- The local machine has Docker's legacy builder (no buildx), so the Dockerfile can't use BuildKit-only features. CI builds amd64 + arm64 with buildx.
+- Docker creates missing bind-mount folders as root; create `data/*` folders before starting containers.
+
 # Milestones
 
-- M0: Skeleton. Compose (app + Postgres), FastAPI, migrations, job worker, Vue shell, settings, `PUID`/`PGID`, `/config`, logs, amd64 + arm64 image.
+- M0 (done): Skeleton. Compose (app + Postgres), FastAPI, migrations, job worker, Vue shell, settings, `PUID`/`PGID`, `/config`, logs, amd64 + arm64 image.
 - M1: Systems, DAT import (Logiqx, clrmamepro, daily pack), romsets, wanted toggles, overview, search, game detail.
 - M2: Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
 - M3: Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.

@@ -1,0 +1,84 @@
+"""Registry of job kinds and the context handed to a running job."""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from romarr.models import Job
+
+
+class JobCancelled(Exception):
+    """Raised inside a job when the user asked to cancel it."""
+
+
+class JobContext:
+    def __init__(
+        self, job_id: int, payload: dict[str, Any], sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> None:
+        self.job_id = job_id
+        self.payload = payload
+        self._sessionmaker = sessionmaker
+
+    async def progress(self, fraction: float | None = None, message: str | None = None) -> None:
+        """Report progress (0..1) and/or a status message. Raises JobCancelled if cancelled.
+
+        Jobs should call this regularly: it is also where cancellation is noticed.
+        """
+        values: dict[str, Any] = {}
+        if fraction is not None:
+            values["progress"] = max(0.0, min(1.0, fraction))
+        if message is not None:
+            values["message"] = message
+        async with self._sessionmaker() as session:
+            if values:
+                stmt = (
+                    update(Job)
+                    .where(Job.id == self.job_id)
+                    .values(**values)
+                    .returning(Job.cancel_requested)
+                )
+            else:
+                stmt = select(Job.cancel_requested).where(Job.id == self.job_id)
+            cancel_requested = (await session.execute(stmt)).scalar_one()
+            await session.commit()
+        if cancel_requested:
+            raise JobCancelled()
+
+    async def check_cancelled(self) -> None:
+        await self.progress()
+
+
+Handler = Callable[[JobContext], Awaitable[dict[str, Any] | None]]
+
+
+@dataclass(frozen=True)
+class JobKind:
+    kind: str
+    title: str
+    handler: Handler
+    # Whether the UI/API may start this job directly (vs. only internal code).
+    user_startable: bool
+
+
+_registry: dict[str, JobKind] = {}
+
+
+def job_kind(
+    kind: str, title: str, *, user_startable: bool = False
+) -> Callable[[Handler], Handler]:
+    def decorator(fn: Handler) -> Handler:
+        _registry[kind] = JobKind(kind, title, fn, user_startable)
+        return fn
+
+    return decorator
+
+
+def get_kind(kind: str) -> JobKind | None:
+    return _registry.get(kind)
+
+
+def all_kinds() -> list[JobKind]:
+    return list(_registry.values())
