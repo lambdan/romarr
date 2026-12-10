@@ -9,6 +9,7 @@ from typing import Any
 TOOLS: dict[str, list[str]] = {
     "chdman": ["chdman"],
     "7-Zip": ["7zz", "7z"],
+    "xdelta3": ["xdelta3"],
 }
 
 

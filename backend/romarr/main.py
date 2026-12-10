@@ -14,6 +14,7 @@ from romarr.api import (
     imports,
     jobs,
     libraries,
+    patches,
     romsets,
     search,
     settings,
@@ -30,7 +31,17 @@ from romarr.db import get_sessionmaker
 def create_app() -> FastAPI:
     app = FastAPI(title="romArr", version=__version__)
     modules = (system, settings, libraries, jobs, dats, systems, romsets, games, search)
-    for module in (*modules, imports, unmatched, stats, collections, exports, backups, auth):
+    for module in (
+        *modules,
+        imports,
+        unmatched,
+        stats,
+        collections,
+        exports,
+        backups,
+        auth,
+        patches,
+    ):
         app.include_router(module.router)
 
     @app.middleware("http")

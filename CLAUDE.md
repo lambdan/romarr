@@ -123,7 +123,8 @@ Private repo to start. Maybe public later.
 - Import folder: a mounted `/import` volume that is processed automatically (wait until a file's size is stable before touching it). Option per import folder for what happens to imported files afterwards: delete, move to a processed folder, or leave.
 - Unmatched files (no checksum match in any romset) go to an Unmatched queue in the UI. User can assign to a custom romset, ignore, or delete. Suggest likely matches by name (eg "looks like a patched Mother 3 (Japan)").
 - Browser uploads are fine without chunking (runs locally), but the UI points to the import folder / bulk scan for big files.
-- Patches (later): import `.ips`/`.bps`/`.ups`/`.xdelta` and apply them ourselves to the base ROM (BPS records the base CRC, so romArr can say "you're missing the base ROM"). The result goes into a custom romset with the base game and patch recorded; the patch file is kept so it can be re-applied.
+- Patches: import `.ips`/`.bps`/`.ups`/`.xdelta` and apply them ourselves to the base ROM (BPS records the base CRC, so romArr can say "you're missing the base ROM"). The result goes into a custom romset with the base game and patch recorded; the patch file is kept so it can be re-applied.
+    - Implemented in M6: Patches page. IPS, BPS and UPS are applied in Python (written from the format descriptions); xdelta via `xdelta3` (in the image). Patches are stored in `/config/patches/<sha1>/` with their source/target CRC32 (BPS/UPS), which suggests the base game. BPS/UPS refuse a wrong base; if the patch was made for the headerless ROM, it's applied to that and the header is put back. Single-file games only (no disc patching yet). The result becomes a game in a chosen custom romset (default name `<Base> [<patch name>]`) and is imported like any file; the patch row records base and result games.
 
 ## DATs & 1G1R
 

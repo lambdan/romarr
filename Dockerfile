@@ -8,9 +8,9 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM python:3.13-slim AS runtime
-# chdman (CHD) and 7-Zip (installed as `7z`). Both are packaged for amd64 and arm64.
+# chdman (CHD), 7-Zip (installed as `7z`) and xdelta3 (patches). All packaged for amd64 and arm64.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends mame-tools 7zip \
+    && apt-get install -y --no-install-recommends mame-tools 7zip xdelta3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

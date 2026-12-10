@@ -5,6 +5,7 @@ from romarr.jobs import (  # noqa: F401
     exports,
     importing,
     library,
+    patches,
     scans,
 )  # registers job kinds
 from romarr.jobs.queue import PRIORITY_SCHEDULED, PRIORITY_USER, enqueue

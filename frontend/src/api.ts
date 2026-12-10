@@ -392,3 +392,32 @@ export async function uploadBackup(file: File): Promise<BackupDetails> {
   if (!res.ok) throw new ApiError(res.status, typeof data.detail === 'string' ? data.detail : res.statusText)
   return data
 }
+
+export interface PatchGameRef {
+  id: number
+  name: string
+  romset_name: string
+  owned: boolean
+}
+
+export interface RomPatch {
+  id: number
+  name: string
+  format: 'ips' | 'bps' | 'ups' | 'xdelta'
+  size: number
+  source_crc32: string | null
+  target_crc32: string | null
+  created_at: string
+  suggested: PatchGameRef[]
+  base_game: PatchGameRef | null
+  result_game: PatchGameRef | null
+}
+
+export async function uploadPatch(file: File): Promise<RomPatch> {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch('/api/patches', { method: 'POST', body: form })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(res.status, typeof data.detail === 'string' ? data.detail : res.statusText)
+  return data
+}
