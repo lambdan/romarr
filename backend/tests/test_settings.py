@@ -24,3 +24,17 @@ async def test_rejects_invalid_value(client):
     response = await client.put("/api/settings", json={"worker_concurrency": 0})
     assert response.status_code == 422
     assert (await client.get("/api/settings")).json()["worker_concurrency"] == 2
+
+
+async def test_first_start_adds_roms_folder_as_library(client, tmp_path):
+    from romarr.db import get_sessionmaker
+    from romarr.libraries import create_default_library
+
+    async with get_sessionmaker()() as session:
+        assert await create_default_library(session, tmp_path)
+    libs = (await client.get("/api/libraries")).json()
+    assert [(lib["name"], lib["path"]) for lib in libs] == [("ROMs", str(tmp_path))]
+    await client.delete(f"/api/libraries/{libs[0]['id']}")
+    async with get_sessionmaker()() as session:
+        assert not await create_default_library(session, tmp_path)  # only ever once
+    assert (await client.get("/api/libraries")).json() == []

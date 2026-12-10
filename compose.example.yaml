@@ -1,0 +1,56 @@
+# romArr: copy this file to an empty folder as compose.yaml, adjust the paths on the left of
+# each volume, then:
+#
+#   mkdir -p config roms import export postgres   # or Docker creates them owned by root
+#   docker compose up -d
+#
+# and open http://localhost:6464 (or http://<server>:6464).
+#
+# The image is private while the repo is: log in once with a GitHub token that can read
+# packages:  echo <token> | docker login ghcr.io -u <github user> --password-stdin
+# (Or build it yourself: clone the repo and use its compose.yaml, which builds from source.)
+
+services:
+  romarr:
+    image: ghcr.io/lambdan/romarr:latest
+    ports:
+      - "6464:6464"
+    environment:
+      PUID: 1000 # user and group that own the files romArr writes: see `id` on the host
+      PGID: 1000
+      TZ: Europe/Stockholm
+      ROMARR_DATABASE_URL: postgresql+asyncpg://romarr:${POSTGRES_PASSWORD:-romarr}@db:5432/romarr
+    volumes:
+      # romArr's own data: logs, daily database backups, DAT files, cover art.
+      - ./config:/config
+      # Where your ROMs are kept. Added as the library "ROMs" on first start. More folders
+      # (eg a separate disk for disc images) can be mounted and added under Settings, like
+      # Sonarr's root folders:
+      #   - /mnt/bigdisk/discs:/discs
+      # Keep a library and the import/export folders on the same disk if you can: then
+      # files are hardlinked instead of copied.
+      - ./roms:/roms
+      # Drop files here and they're imported automatically (checked every minute). Mount a
+      # folder of old ROMs read-only elsewhere, eg - /mnt/old:/old:ro, and use Bulk scan.
+      - ./import:/import
+      # "Export to folder" writes here (eg for an SD card or the Analogue Pocket).
+      - ./export:/export
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: romarr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-romarr}
+      POSTGRES_DB: romarr
+    volumes:
+      - ./postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U romarr -d romarr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
