@@ -5,6 +5,7 @@ Sources are files in the library, members of stored TorrentZips, CHD tracks, gen
 only use sources whose size is known up front; folder exports can use all of them.
 """
 
+import hashlib
 import os
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -59,12 +60,14 @@ class ExportOptions(BaseModel):
 @dataclass(frozen=True)
 class FileSource:
     path: Path
+    sha1: str | None = None  # of the whole file, when known (sync needs it)
 
 
 @dataclass(frozen=True)
 class ZipMemberSource:
     zip: Path
     member: str
+    sha1: str | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,15 @@ class Entry:
     size: int | None  # None when only known after building it
     source: Source
     game_id: int | None = None
+
+    @property
+    def sha1(self) -> str | None:
+        src = self.source
+        if isinstance(src, TextSource):
+            return hashlib.sha1(src.data).hexdigest()  # noqa: S324 - file identity
+        if isinstance(src, FileSource | ZipMemberSource):
+            return src.sha1
+        return None
 
 
 @dataclass
@@ -169,9 +181,10 @@ def _rom_sources(
             if entry is not None:
                 size = int(entry.get("size") or rom.size or 0)
                 if s.format == StoredFormat.RAW:
-                    out[rom.id] = (size, FileSource(path))
+                    out[rom.id] = (size, FileSource(path, entry.get("sha1")))
                 elif s.format == StoredFormat.TORRENTZIP:
-                    out[rom.id] = (size, ZipMemberSource(path, _zip_member(rom.name)))
+                    member = _zip_member(rom.name)
+                    out[rom.id] = (size, ZipMemberSource(path, member, entry.get("sha1")))
                 else:
                     out[rom.id] = (size, ChdTrackSource(path, entry.get("sha1")))
                 break
@@ -207,7 +220,8 @@ def _unit_for(game: Game, stored: list[StoredFile], root: Path, options: ExportO
             path = root / s.path
             rest = PurePosixPath(s.path).name
             ext = PurePosixPath(rest).suffix
-            files.append((rest if len(stored) > 1 else base + ext, s.size, FileSource(path)))
+            name = rest if len(stored) > 1 else base + ext
+            files.append((name, s.size, FileSource(path, s.sha1)))
         folder = len(stored) > 1
         target = next((n for n, _s, _src in files if n.lower().endswith((".chd", ".cue"))), None)
         return _Unit(game, base, files, folder, base.lower(), target)
@@ -219,8 +233,8 @@ def _unit_for(game: Game, stored: list[StoredFile], root: Path, options: ExportO
         and (stored[0].format == StoredFormat.TORRENTZIP)
     ):
         s = stored[0]
-        return _Unit(game, base, [(base + ".zip", s.size, FileSource(root / s.path))], False,
-                     base.lower())  # fmt: skip
+        src = FileSource(root / s.path, s.sha1)
+        return _Unit(game, base, [(base + ".zip", s.size, src)], False, base.lower())
 
     sources = _rom_sources(roms, stored, root)
     files: list[tuple[str, int | None, Source]] = []

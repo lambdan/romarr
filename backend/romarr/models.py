@@ -373,3 +373,16 @@ class Patch(Base):
         ForeignKey("games.id", ondelete="SET NULL"), index=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SyncProfile(Base):
+    """A device folder kept in sync with a romset or collection (see romarr.api.sync)."""
+
+    __tablename__ = "sync_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    source: Mapped[dict[str, Any]] = mapped_column(JSONB)  # ExportSource
+    options: Mapped[dict[str, Any]] = mapped_column(JSONB)  # ExportOptions
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

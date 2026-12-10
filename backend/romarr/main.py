@@ -19,6 +19,7 @@ from romarr.api import (
     search,
     settings,
     stats,
+    sync,
     system,
     systems,
     unmatched,
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
         backups,
         auth,
         patches,
+        sync,
     ):
         app.include_router(module.router)
 

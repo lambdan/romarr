@@ -150,6 +150,7 @@ Private repo to start. Maybe public later.
 - Sync profiles (later): keep an SD card or device folder in sync with a romset/collection + preset. romArr writes a manifest (eg `.romarr/manifest.json`) on the target and only ever touches files listed in it whose checksum still matches what it wrote, so saves and other files are never overwritten or deleted. Two clients:
     - In the browser via the File System Access API (Chrome/Edge; needs localhost or HTTPS, eg `tailscale serve`).
     - A small CLI that talks to the REST API, for other browsers and for running on the device itself (MiSTer, Linux handhelds, Steam Deck).
+    - Implemented in M6: a sync profile is a saved export (source + options; formats as stored or uncompressed, since zip/7z built on the fly have no known checksum; CHDs stay CHD). `GET /api/sync/{id}/plan` lists every file with size and SHA-1; `/file?path=` streams one. The manifest records size, SHA-1 and mtime per file; "still as romArr wrote it" = same size and (mtime within 2 s, FAT, or same SHA-1). A file at a planned path that isn't ours is adopted if identical, else skipped and reported. Files leaving the plan are deleted only if untouched; changed ones are dropped from the manifest and kept. A folder belongs to one profile. The CLI is `romarr/sync_client.py` (stdlib only, served at `/api/sync/client/romarr-sync.py`); the browser client (`frontend/src/syncBrowser.ts`) follows the same rules and only hashes files up to 256 MB (Web Crypto can't stream).
 
 ## Integrity & backups
 

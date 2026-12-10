@@ -21,6 +21,7 @@ const nav = [
   { to: '/patches', label: 'Patches' },
   { to: '/collections', label: 'Collections' },
   { to: '/export', label: 'Export' },
+  { to: '/sync', label: 'Sync' },
   { to: '/stats', label: 'Stats' },
   { to: '/activity', label: 'Activity' },
   { to: '/settings', label: 'Settings' },
