@@ -348,3 +348,28 @@ class CollectionGame(Base):
     game_id: Mapped[int] = mapped_column(
         ForeignKey("games.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+
+
+class Patch(Base):
+    """An uploaded patch (hack, translation), kept in /config/patches so it can be applied
+    again. Once applied, the result is a game in a custom romset."""
+
+    __tablename__ = "patches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)  # file name as uploaded
+    format: Mapped[str] = mapped_column(String(10))  # ips, bps, ups, xdelta
+    path: Mapped[str] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha1: Mapped[str] = mapped_column(String(40), index=True)
+    # BPS/UPS record the checksums of the file they apply to and of the result.
+    source_crc32: Mapped[str | None] = mapped_column(String(8))
+    source_size: Mapped[int | None] = mapped_column(BigInteger)
+    target_crc32: Mapped[str | None] = mapped_column(String(8))
+    base_game_id: Mapped[int | None] = mapped_column(
+        ForeignKey("games.id", ondelete="SET NULL"), index=True
+    )
+    result_game_id: Mapped[int | None] = mapped_column(
+        ForeignKey("games.id", ondelete="SET NULL"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

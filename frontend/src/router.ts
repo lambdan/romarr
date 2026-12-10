@@ -10,6 +10,7 @@ export const router = createRouter({
     { path: '/search', component: () => import('./views/SearchView.vue'), meta: { title: 'Search' } },
     { path: '/import', component: () => import('./views/ImportView.vue'), meta: { title: 'Import', nav: '/import' } },
     { path: '/unmatched', component: () => import('./views/UnmatchedView.vue'), meta: { title: 'Unmatched', nav: '/unmatched' } },
+    { path: '/patches', component: () => import('./views/PatchesView.vue'), meta: { title: 'Patches', nav: '/patches' } },
     { path: '/collections', component: () => import('./views/CollectionsView.vue'), meta: { title: 'Collections', nav: '/collections' } },
     { path: '/collections/:id(\\d+)', component: () => import('./views/CollectionView.vue'), meta: { title: 'Collection', nav: '/collections' } },
     { path: '/export', component: () => import('./views/ExportView.vue'), meta: { title: 'Export', nav: '/export' } },
