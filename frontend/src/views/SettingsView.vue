@@ -220,6 +220,18 @@ onMounted(async () => {
             <div id="backup-help" class="form-text">In <code>/config/backups</code>. 0 turns daily backups off.</div>
           </div>
           <div class="col-12 col-md-4">
+            <div class="form-check mt-md-4">
+              <input id="covers-online" v-model="settings.cover_art_online" class="form-check-input" type="checkbox" aria-describedby="covers-help" />
+              <label class="form-check-label small" for="covers-online">Fetch cover art from libretro-thumbnails</label>
+            </div>
+            <div id="covers-help" class="form-text">Needs internet. Images are cached in <code>/config/covers</code>.</div>
+          </div>
+          <div class="col-12 col-md-4">
+            <label for="covers-folder" class="form-label small">Local libretro-thumbnails folder (optional)</label>
+            <input id="covers-folder" v-model.trim="settings.cover_art_folder" class="form-control font-monospace" placeholder="/thumbnails" aria-describedby="covers-folder-help" />
+            <div id="covers-folder-help" class="form-text">Folders named like <code>Nintendo - Game Boy Advance/Named_Boxarts</code>, used first, offline.</div>
+          </div>
+          <div class="col-12 col-md-4">
             <label for="concurrency" class="form-label small">Jobs that run at the same time</label>
             <input id="concurrency" v-model.number="settings.worker_concurrency" type="number" min="1" max="16" class="form-control" />
           </div>

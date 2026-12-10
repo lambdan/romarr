@@ -167,6 +167,7 @@ Private repo to start. Maybe public later.
 - Activity page: running and queued jobs (cancel), history of what was imported when and from where, downloadable logs. Jobs have concurrency limits and priorities (user-initiated before scheduled) and resume after a restart.
 - Stats page: lifetime numbers (files processed, bytes read, duplicates avoided, space saved by compression, hardlinks and cleanups).
 - Cover art (optional, needs internet): libretro-thumbnails, whose images are named by No-Intro names, so matches are exact and no API key is needed. Fetch on demand from thumbnails.libretro.com, or import a downloaded system repo for offline use.
+    - Implemented in M6: off by default. Fetched on demand from the libretro-thumbnails GitHub repos (`raw.githubusercontent.com/libretro-thumbnails/<System_with_underscores>/master/Named_Boxarts/…`; thumbnails.libretro.com had an empty index when tested), following git symlinks (clones, discs). Lookup order: the game, its parent, the title without "(Disc n)". Cached in `/config/covers`; misses remembered for 30 days. A local copy of the repos (setting: folder) is checked first and needs no internet. Shown on the game page.
 
 ## Testing
 

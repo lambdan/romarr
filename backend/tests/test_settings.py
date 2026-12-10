@@ -10,6 +10,8 @@ async def test_defaults(client):
         "recycle_bin_days": 7,
         "verify_interval_days": 90,
         "verify_every_minutes": 5,
+        "cover_art_online": False,
+        "cover_art_folder": None,
         "backup_keep": 7,
     }
 

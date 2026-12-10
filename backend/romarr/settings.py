@@ -53,6 +53,14 @@ class AppSettings(BaseModel):
         default=5, ge=1, le=1440,
         description="One due file is checked this often (a slow trickle, not bursts).",
     )  # fmt: skip
+    cover_art_online: bool = Field(
+        default=False,
+        description="Fetch cover art from thumbnails.libretro.com (needs internet).",
+    )
+    cover_art_folder: str | None = Field(
+        default=None,
+        description="A local copy of the libretro-thumbnails repositories, used first.",
+    )
     backup_keep: int = Field(
         default=7, ge=0, le=365, description="Daily database backups to keep. 0: no backups."
     )

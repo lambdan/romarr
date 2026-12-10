@@ -7,6 +7,7 @@ import { formatBytes } from '../format'
 const route = useRoute()
 const gameId = computed(() => Number(route.params.id))
 const game = ref<GameDetail | null>(null)
+const showCover = ref(true) // hidden when there's no cover art (or it's turned off)
 const error = ref<string | null>(null)
 
 async function load() {
@@ -48,7 +49,17 @@ onMounted(load)
     <div class="mb-1 small">
       <RouterLink :to="`/romsets/${game.romset.id}`">{{ game.romset.name }}</RouterLink> / {{ game.name }}
     </div>
-    <h1 class="h3 mb-3">{{ game.name }}</h1>
+    <div class="d-flex gap-3 align-items-start">
+      <img
+        v-if="showCover"
+        :src="`/api/games/${game.id}/cover`"
+        :alt="`Box art of ${game.name}`"
+        class="rounded border flex-shrink-0"
+        style="max-width: 160px; max-height: 220px"
+        @error="showCover = false"
+      />
+      <h1 class="h3 mb-3">{{ game.name }}</h1>
+    </div>
 
     <div class="d-flex flex-wrap gap-2 mb-3">
       <span v-if="game.owned" class="badge text-bg-success">Owned</span>
