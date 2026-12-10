@@ -35,6 +35,10 @@ from romarr.stats import bump
 
 log = logging.getLogger(__name__)
 
+# What one scheduled bitrot check reads at most.
+TICK_FILES = 100
+TICK_BYTES = 1024**3
+
 
 async def _romset(ctx: JobContext) -> Romset:
     async with ctx.session() as session:
@@ -126,9 +130,9 @@ def _check(path: Path, stored: StoredFile) -> str | None:
 )
 async def verify_files(ctx: JobContext) -> dict[str, Any]:
     """Re-read stored files and compare checksums. payload: romset_id (check that romset
-    now) or all (check everything now). Scheduled (empty payload): check one random file
-    that hasn't been checked in `verify_interval_days`; it runs every few minutes, so the
-    disks see a slow trickle instead of bursts.
+    now) or all (check everything now). Scheduled (empty payload): check random files that
+    haven't been checked in `verify_interval_days`, up to 100 files or 1 GiB (but at least
+    one file, however big); it runs every few minutes, so the disks see a steady trickle.
 
     A damaged file goes to the recycle bin and the game counts as missing again, so a good
     copy can be imported; it is listed in the import history.
@@ -144,11 +148,21 @@ async def verify_files(ctx: JobContext) -> dict[str, Any]:
             stmt = (
                 stmt.where(or_(StoredFile.verified_at.is_(None), StoredFile.verified_at < due))
                 .order_by(func.random())
-                .limit(1)
+                .limit(TICK_FILES)
             )
         rows = list(await session.execute(stmt))
     if scheduled and not rows:
         return {"quiet": True}
+    if scheduled:
+        # Up to TICK_FILES random files, stopping once TICK_BYTES are reached: a hundred
+        # small ROMs, or one big disc image.
+        picked, size_sum = [], 0
+        for row in rows:
+            if picked and size_sum + row[1] > TICK_BYTES:
+                continue
+            picked.append(row)
+            size_sum += row[1]
+        rows = picked
     todo = [sid for sid, _size in rows]
     total = sum(size for _sid, size in rows)
 

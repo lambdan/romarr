@@ -209,9 +209,9 @@ onMounted(async () => {
             <div id="verify-help" class="form-text">0 turns the background check off; "Check files" on a romset still works.</div>
           </div>
           <div class="col-12 col-md-4">
-            <label for="verify-minutes" class="form-label small">Check one due file every (minutes)</label>
+            <label for="verify-minutes" class="form-label small">Check a batch of due files every (minutes)</label>
             <input id="verify-minutes" v-model.number="settings.verify_every_minutes" type="number" min="1" max="1440" class="form-control" aria-describedby="verify-minutes-help" />
-            <div id="verify-minutes-help" class="form-text">A random file each time: a slow trickle instead of bursts of disk activity.</div>
+            <div id="verify-minutes-help" class="form-text">Up to 100 random files or 1 GB each time (one big disc image counts alone): a steady trickle instead of bursts.</div>
           </div>
           <div class="col-12 col-md-4">
             <label for="backup-keep" class="form-label small">Daily database backups to keep</label>
