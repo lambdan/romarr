@@ -208,10 +208,10 @@ async def test_uploaded_backup_must_be_a_backup(client, lib):
     assert (await client.get("/api/backups")).json() == []
 
 
-async def test_scheduled_check_reads_in_one_pass_per_interval(client, lib):
+async def test_scheduled_check_verifies_one_due_file(client, lib):
     from datetime import UTC, datetime, timedelta
 
-    from sqlalchemy import update
+    from sqlalchemy import select, update
 
     from romarr.db import get_sessionmaker
     from romarr.models import StoredFile
@@ -224,27 +224,24 @@ async def test_scheduled_check_reads_in_one_pass_per_interval(client, lib):
         ),
     )
     await upload(client, ("a.gba", ALPHA), ("b.gba", BETA))
+    long_ago = datetime.now(UTC) - timedelta(days=100)
+    async with get_sessionmaker()() as session:
+        await session.execute(update(StoredFile).values(verified_at=long_ago))
+        await session.commit()
 
-    async def checked_days_ago(path_part: str, days: int) -> None:
-        async with get_sessionmaker()() as session:
-            await session.execute(
-                update(StoredFile)
-                .where(StoredFile.path.contains(path_part))
-                .values(verified_at=datetime.now(UTC) - timedelta(days=days))
-            )
-            await session.commit()
-
-    async def scheduled_run() -> dict | None:
-        r = await client.post("/api/jobs", json={"kind": "library.verify"})
+    async def scheduled_run() -> None:
+        await client.post("/api/jobs", json={"kind": "library.verify"})
         await run_queued_jobs()
-        job = await client.get(f"/api/jobs/{r.json()['id']}")
-        return job.json()["result"] if job.status_code == 200 else None  # quiet: deleted
 
-    # Both checked recently enough (default interval 90 days): nothing is read.
-    await checked_days_ago("Alpha", 80)
-    await checked_days_ago("Beta", 50)
-    assert await scheduled_run() is None
-    # One is overdue: that pass also takes the other, more than halfway due.
-    await checked_days_ago("Alpha", 91)
-    assert (await scheduled_run())["checked"] == 2
-    assert await scheduled_run() is None
+    async def due() -> int:
+        async with get_sessionmaker()() as session:
+            rows = await session.scalars(select(StoredFile.verified_at))
+            return sum(1 for v in rows if v < datetime.now(UTC) - timedelta(days=90))
+
+    await scheduled_run()
+    assert await due() == 1  # one file per run
+    await scheduled_run()
+    assert await due() == 0
+    await scheduled_run()  # nothing due: nothing read
+    jobs = (await client.get("/api/jobs")).json()
+    assert not [j for j in jobs if j["kind"] == "library.verify"]  # healthy checks stay quiet

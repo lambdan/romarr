@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from romarr.files import chd
 from romarr.files.hashing import sha1_file
@@ -122,43 +122,33 @@ def _check(path: Path, stored: StoredFile) -> str | None:
     "library.verify",
     "Check files for bitrot",
     user_startable=True,
-    # Only a query when nothing is due: files are read once per interval, in one pass.
-    every=lambda s: 24 * 3600 if s.verify_interval_days else None,
+    every=lambda s: s.verify_every_minutes * 60 if s.verify_interval_days else None,
 )
 async def verify_files(ctx: JobContext) -> dict[str, Any]:
-    """Re-read stored files and compare checksums. payload: romset_id (optional: check that
-    romset now), all (check everything now). Scheduled (empty payload): when any file's last
-    check is older than the interval, check every file older than half the interval, so the
-    library is read in one pass per interval instead of a little every day.
+    """Re-read stored files and compare checksums. payload: romset_id (check that romset
+    now) or all (check everything now). Scheduled (empty payload): check one random file
+    that hasn't been checked in `verify_interval_days`; it runs every few minutes, so the
+    disks see a slow trickle instead of bursts.
 
     A damaged file goes to the recycle bin and the game counts as missing again, so a good
     copy can be imported; it is listed in the import history.
     """
+    scheduled = not ctx.payload
     async with ctx.session() as session:
         settings = await load_settings(session)
-        stmt = select(StoredFile.id, StoredFile.size).order_by(
-            StoredFile.verified_at.asc().nulls_first()
-        )
+        stmt = select(StoredFile.id, StoredFile.size)
         if rid := ctx.payload.get("romset_id"):
             stmt = stmt.join(Game, Game.id == StoredFile.game_id).where(Game.romset_id == rid)
-        if not ctx.payload:
-            days = max(settings.verify_interval_days, 1)
-            now = datetime.now(UTC)
-            due = await session.scalar(
-                select(StoredFile.id)
-                .where(
-                    or_(
-                        StoredFile.verified_at.is_(None),
-                        StoredFile.verified_at < now - timedelta(days=days),
-                    )
-                )
+        if scheduled:
+            due = datetime.now(UTC) - timedelta(days=max(settings.verify_interval_days, 1))
+            stmt = (
+                stmt.where(or_(StoredFile.verified_at.is_(None), StoredFile.verified_at < due))
+                .order_by(func.random())
                 .limit(1)
             )
-            if due is None:
-                return {"quiet": True}
-            soon = now - timedelta(days=days / 2)
-            stmt = stmt.where(or_(StoredFile.verified_at.is_(None), StoredFile.verified_at < soon))
         rows = list(await session.execute(stmt))
+    if scheduled and not rows:
+        return {"quiet": True}
     todo = [sid for sid, _size in rows]
     total = sum(size for _sid, size in rows)
 
@@ -216,6 +206,8 @@ async def verify_files(ctx: JobContext) -> dict[str, Any]:
             await refresh_owned(session, [s.game_id])
             await bump(session, files_verified=1, bitrot_found=int(problem != "missing"))
             await session.commit()
+    if scheduled and not damaged:
+        return {"quiet": True}
     message = f"{checked} files checked"
     if damaged:
         message += f", {damaged} damaged or missing"

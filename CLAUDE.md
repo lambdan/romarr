@@ -152,13 +152,13 @@ Private repo to start. Maybe public later.
 ## Integrity & backups
 
 - Implemented in M5:
-    - Bitrot check: one pass per interval (default 90 days), not a trickle every day (that would mean constant disk activity). A daily trigger only queries: when any file's last check is older than the interval, every file older than half the interval is read in that pass, so passes stay together. "Check files" on a romset checks all of it now. Newly placed files count as verified. A damaged file goes to the recycle bin and the game becomes missing (so a good copy can be imported); it shows in the import history as source "verify".
+    - Bitrot check: every N minutes (default 5), one random file not checked in X days (default 90) is re-read: a slow trickle, not bursts or a daily scan. Healthy checks leave no job row. "Check files" on a romset checks all of it now. Newly placed files count as verified. A damaged file goes to the recycle bin and the game becomes missing (so a good copy can be imported); it shows in the import history as source "verify".
     - Library scans refuse to forget files when a romset folder is missing (unmounted volume, wrong path after a restore).
     - DAT updates never rename files by themselves: the romset page shows a rename preview and a "Rename files" button. Plain renames are hardlink + unlink (or a rename for case-only changes); TorrentZips whose member names changed are rebuilt.
     - Changing a romset's storage format shows "Repack N games". Renames and repacks reuse the import pipeline in a replace mode: the game's own files are the input, the new files are placed and verified, then the old ones go to the recycle bin. CHD -> raw restores the original cue text. Repacks don't appear in the import history.
     - Backups are a zip of JSON lines per table (not pg_dump, so independent of the Postgres version; older backups restore into newer schemas by column name). Jobs, the checksum cache and the file-op journal are left out. Daily, keep the last 7. Restore replaces everything, asks for each library's folder, then queues a library scan of every library.
 
-- Bitrot check runs as one pass per interval (see Implemented in M5); resumable, since each file records when it was last checked. Uses the stored file's hash; CHDs also get `chdman verify`.
+- Bitrot check: one random due file every few minutes (see Implemented in M5); each file records when it was last checked. Uses the stored file's hash; CHDs also get `chdman verify`.
 - Automatic scheduled DB backups to `/config/backups` (keep last N), plus manual download. Restore remaps library root paths, then runs a verify scan.
 
 ## UI

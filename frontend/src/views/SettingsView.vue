@@ -204,9 +204,14 @@ onMounted(async () => {
             <div id="recycle-help" class="form-text">Each library has its own <code>.romarr-recycle</code> folder. 0 keeps files forever.</div>
           </div>
           <div class="col-12 col-md-4">
-            <label for="verify-days" class="form-label small">Check every file for bitrot every (days)</label>
+            <label for="verify-days" class="form-label small">Bitrot check: files are due after (days)</label>
             <input id="verify-days" v-model.number="settings.verify_interval_days" type="number" min="0" max="3650" class="form-control" aria-describedby="verify-help" />
-            <div id="verify-help" class="form-text">Re-reads the whole library in one pass when it's due. 0 turns it off; "Check files" on a romset still works.</div>
+            <div id="verify-help" class="form-text">0 turns the background check off; "Check files" on a romset still works.</div>
+          </div>
+          <div class="col-12 col-md-4">
+            <label for="verify-minutes" class="form-label small">Check one due file every (minutes)</label>
+            <input id="verify-minutes" v-model.number="settings.verify_every_minutes" type="number" min="1" max="1440" class="form-control" aria-describedby="verify-minutes-help" />
+            <div id="verify-minutes-help" class="form-text">A random file each time: a slow trickle instead of bursts of disk activity.</div>
           </div>
           <div class="col-12 col-md-4">
             <label for="backup-keep" class="form-label small">Daily database backups to keep</label>

@@ -47,7 +47,11 @@ class AppSettings(BaseModel):
     )
     verify_interval_days: int = Field(
         default=90, ge=0, le=3650,
-        description="Re-read every file to check its checksum (bitrot) this often. 0: never.",
+        description="Files not checked for this long are due a bitrot check. 0: never.",
+    )  # fmt: skip
+    verify_every_minutes: int = Field(
+        default=5, ge=1, le=1440,
+        description="One due file is checked this often (a slow trickle, not bursts).",
     )  # fmt: skip
     backup_keep: int = Field(
         default=7, ge=0, le=365, description="Daily database backups to keep. 0: no backups."
