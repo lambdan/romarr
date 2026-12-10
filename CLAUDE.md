@@ -87,7 +87,8 @@ Private repo to start. Maybe public later.
     - Carts: TorrentZip or raw. TorrentZip-style zips (fixed timestamps, file order, compression) make the same ROM always give a byte-identical zip: needed for dedupe and hardlinks.
     - CDs: CHD (`chdman createcd`). PS2 DVDs: CHD (`createdvd`).
     - GameCube/Wii: RVZ (lossless, via `dolphin-tool`; raw until that is added).
-    - Very large discs (eg PS3): raw.
+    - Very large discs (PS3, Xbox 360, Wii U): raw `.iso`, chosen per system (not by a size threshold). No store-only zip around a single file: it saves nothing, emulators can't read it, and it rules out instant hardlink exports.
+    - Games made of several files: TorrentZip and CHD already hold them as one file. With raw storage (eg bin/cue kept as-is), a multi-file game gets its own folder, `<romset>/<Game Name>/`, so it's still one item and still playable. Single-file games stay flat in the romset folder.
     - Changing a romset's format runs a background repack job.
 - Headers (NES, FDS, Atari 7800, Lynx…): files are stored as dumped, header included, so they stay usable without romArr. Store checksums both with and without the header and match on either. Header detection follows clrmamepro's header skipper rules.
 - Discs: one stored item per DAT game. Redump lists each disc of a multi-disc game as its own game, so each disc is its own file (eg `Final Fantasy VII (USA) (Disc 1).chd`), flat in the romset folder. Discs are grouped by title for 1G1R and export, where an `.m3u` playlist is generated.
