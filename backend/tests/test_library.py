@@ -206,3 +206,42 @@ async def test_uploaded_backup_must_be_a_backup(client, lib):
     r = await client.post("/api/backups/upload", files={"file": ("x.zip", b"nope")})
     assert r.status_code == 400
     assert (await client.get("/api/backups")).json() == []
+
+
+async def test_scheduled_check_verifies_one_due_file(client, lib):
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select, update
+
+    from romarr.db import get_sessionmaker
+    from romarr.models import StoredFile
+
+    await add_dat(
+        client,
+        make_dat(
+            GBA,
+            {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)], "Beta (USA)": [("Beta (USA).gba", BETA)]},
+        ),
+    )
+    await upload(client, ("a.gba", ALPHA), ("b.gba", BETA))
+    long_ago = datetime.now(UTC) - timedelta(days=100)
+    async with get_sessionmaker()() as session:
+        await session.execute(update(StoredFile).values(verified_at=long_ago))
+        await session.commit()
+
+    async def scheduled_run() -> None:
+        await client.post("/api/jobs", json={"kind": "library.verify"})
+        await run_queued_jobs()
+
+    async def due() -> int:
+        async with get_sessionmaker()() as session:
+            rows = await session.scalars(select(StoredFile.verified_at))
+            return sum(1 for v in rows if v < datetime.now(UTC) - timedelta(days=90))
+
+    await scheduled_run()
+    assert await due() == 1  # one file per run
+    await scheduled_run()
+    assert await due() == 0
+    await scheduled_run()  # nothing due: nothing read
+    jobs = (await client.get("/api/jobs")).json()
+    assert not [j for j in jobs if j["kind"] == "library.verify"]  # healthy checks stay quiet
