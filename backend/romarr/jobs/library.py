@@ -122,33 +122,45 @@ def _check(path: Path, stored: StoredFile) -> str | None:
     "library.verify",
     "Check files for bitrot",
     user_startable=True,
+    # Only a query when nothing is due: files are read once per interval, in one pass.
     every=lambda s: 24 * 3600 if s.verify_interval_days else None,
 )
 async def verify_files(ctx: JobContext) -> dict[str, Any]:
-    """Re-read stored files and compare checksums, those checked longest ago first, up to the
-    daily budget. payload: romset_id (optional), all (check everything now).
+    """Re-read stored files and compare checksums. payload: romset_id (optional: check that
+    romset now), all (check everything now). Scheduled (empty payload): when any file's last
+    check is older than the interval, check every file older than half the interval, so the
+    library is read in one pass per interval instead of a little every day.
 
     A damaged file goes to the recycle bin and the game counts as missing again, so a good
     copy can be imported; it is listed in the import history.
     """
     async with ctx.session() as session:
         settings = await load_settings(session)
-        stmt = select(StoredFile).order_by(StoredFile.verified_at.asc().nulls_first())
+        stmt = select(StoredFile.id, StoredFile.size).order_by(
+            StoredFile.verified_at.asc().nulls_first()
+        )
         if rid := ctx.payload.get("romset_id"):
             stmt = stmt.join(Game, Game.id == StoredFile.game_id).where(Game.romset_id == rid)
-        if not ctx.payload.get("all") and not ctx.payload.get("romset_id"):
-            due = datetime.now(UTC) - timedelta(days=max(settings.verify_interval_days, 1))
-            stmt = stmt.where(or_(StoredFile.verified_at.is_(None), StoredFile.verified_at < due))
-        rows = list(await session.execute(stmt.with_only_columns(StoredFile.id, StoredFile.size)))
-    budget = None if ctx.payload else settings.verify_gb_per_day * 1024**3
-    todo, total = [], 0
-    for sid, size in rows:
-        if budget is not None and todo and total + size > budget:
-            break
-        todo.append(sid)
-        total += size
-    if not todo and not ctx.payload:
-        return {"quiet": True}
+        if not ctx.payload:
+            days = max(settings.verify_interval_days, 1)
+            now = datetime.now(UTC)
+            due = await session.scalar(
+                select(StoredFile.id)
+                .where(
+                    or_(
+                        StoredFile.verified_at.is_(None),
+                        StoredFile.verified_at < now - timedelta(days=days),
+                    )
+                )
+                .limit(1)
+            )
+            if due is None:
+                return {"quiet": True}
+            soon = now - timedelta(days=days / 2)
+            stmt = stmt.where(or_(StoredFile.verified_at.is_(None), StoredFile.verified_at < soon))
+        rows = list(await session.execute(stmt))
+    todo = [sid for sid, _size in rows]
+    total = sum(size for _sid, size in rows)
 
     checked = damaged = read = 0
     problems: list[str] = []

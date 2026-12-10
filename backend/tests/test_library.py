@@ -206,3 +206,45 @@ async def test_uploaded_backup_must_be_a_backup(client, lib):
     r = await client.post("/api/backups/upload", files={"file": ("x.zip", b"nope")})
     assert r.status_code == 400
     assert (await client.get("/api/backups")).json() == []
+
+
+async def test_scheduled_check_reads_in_one_pass_per_interval(client, lib):
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from romarr.db import get_sessionmaker
+    from romarr.models import StoredFile
+
+    await add_dat(
+        client,
+        make_dat(
+            GBA,
+            {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)], "Beta (USA)": [("Beta (USA).gba", BETA)]},
+        ),
+    )
+    await upload(client, ("a.gba", ALPHA), ("b.gba", BETA))
+
+    async def checked_days_ago(path_part: str, days: int) -> None:
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                update(StoredFile)
+                .where(StoredFile.path.contains(path_part))
+                .values(verified_at=datetime.now(UTC) - timedelta(days=days))
+            )
+            await session.commit()
+
+    async def scheduled_run() -> dict | None:
+        r = await client.post("/api/jobs", json={"kind": "library.verify"})
+        await run_queued_jobs()
+        job = await client.get(f"/api/jobs/{r.json()['id']}")
+        return job.json()["result"] if job.status_code == 200 else None  # quiet: deleted
+
+    # Both checked recently enough (default interval 90 days): nothing is read.
+    await checked_days_ago("Alpha", 80)
+    await checked_days_ago("Beta", 50)
+    assert await scheduled_run() is None
+    # One is overdue: that pass also takes the other, more than halfway due.
+    await checked_days_ago("Alpha", 91)
+    assert (await scheduled_run())["checked"] == 2
+    assert await scheduled_run() is None

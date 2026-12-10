@@ -88,7 +88,6 @@ export interface AppSettings {
   language_priority: string[]
   recycle_bin_days: number
   verify_interval_days: number
-  verify_gb_per_day: number
   backup_keep: number
 }
 

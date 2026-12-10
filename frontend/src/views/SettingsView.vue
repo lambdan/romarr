@@ -206,11 +206,7 @@ onMounted(async () => {
           <div class="col-12 col-md-4">
             <label for="verify-days" class="form-label small">Check every file for bitrot every (days)</label>
             <input id="verify-days" v-model.number="settings.verify_interval_days" type="number" min="0" max="3650" class="form-control" aria-describedby="verify-help" />
-            <div id="verify-help" class="form-text">A daily check re-reads the files checked longest ago. 0 turns it off.</div>
-          </div>
-          <div class="col-12 col-md-4">
-            <label for="verify-gb" class="form-label small">Read at most per day (GB)</label>
-            <input id="verify-gb" v-model.number="settings.verify_gb_per_day" type="number" min="1" class="form-control" />
+            <div id="verify-help" class="form-text">Re-reads the whole library in one pass when it's due. 0 turns it off; "Check files" on a romset still works.</div>
           </div>
           <div class="col-12 col-md-4">
             <label for="backup-keep" class="form-label small">Daily database backups to keep</label>

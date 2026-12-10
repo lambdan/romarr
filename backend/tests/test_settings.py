@@ -9,7 +9,6 @@ async def test_defaults(client):
         "language_priority": ["En"],
         "recycle_bin_days": 7,
         "verify_interval_days": 90,
-        "verify_gb_per_day": 200,
         "backup_keep": 7,
     }
 
