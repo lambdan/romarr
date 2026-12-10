@@ -228,6 +228,8 @@ class Importer:
         queue_unmatched: str = "all",
         adopt: bool = False,
         recycle_root: Path | None = None,
+        replace: set[int] | None = None,
+        history: bool = True,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.source_kind = source_kind
@@ -244,6 +246,10 @@ class Importer:
         # Library scan: sources are in the library, so link them into place instead of copying.
         self.adopt = adopt
         self.recycle_root = recycle_root  # library root, for After.RECYCLE
+        # Games to store again from the given files (renames, format changes): their current
+        # files are retired once the new ones are in place.
+        self.replace = replace or set()
+        self.history = history  # record import history and stats
         self.placed: set[Path] = set()
         self._batch = (0, 1)
         self.work = work_root() / f"import-{uuid.uuid4().hex}"
@@ -267,6 +273,8 @@ class Importer:
                     await self._run(batch)
                 finally:
                     await asyncio.to_thread(shutil.rmtree, self.work, True)
+        if not self.history:
+            return self.summary
         async with self.sessionmaker() as session:
             await bump(
                 session,
@@ -429,6 +437,16 @@ class Importer:
         stored = list(
             await session.scalars(select(StoredFile).where(StoredFile.game_id == game.id))
         )
+        replacing = game.id in self.replace
+        old: list[dict[str, Any]] = []
+        if replacing:
+            # Forget the current files for now (they stay on disk) so the game is placed
+            # from scratch; they're retired after, or recorded again if anything fails.
+            old = [_snapshot(s) for s in stored]
+            for s in stored:
+                await session.delete(s)
+            await session.flush()
+            stored = []
         missing_before = {r.id for r in missing_roms(game.roms, stored)}
 
         new: dict[int, Candidate] = {}
@@ -451,18 +469,26 @@ class Importer:
             free = (await asyncio.to_thread(shutil.disk_usage, library.path)).free
             if free < needed + FREE_SPACE_MARGIN:
                 raise OSError(f"Not enough free space in {library.name}")
+            if still_missing and replacing:
+                raise OSError(f"{len(still_missing)} file(s) of {game.name} could not be read")
             if still_missing:
                 await self._place_raw(session, game, romset, new, folder=True)
                 result = ImportResult.PARTIAL
                 message = f"{len(still_missing)} more file(s) needed for {game.name}"
             else:
-                await self._place_complete(session, game, romset, stored, new)
+                await self._place_complete(session, game, romset, stored, new, fresh=replacing)
                 result, message = ImportResult.IMPORTED, None
+            for o in old:
+                path = Path(library.path) / o["path"]
+                if path not in self.placed and await asyncio.to_thread(path.exists):
+                    await asyncio.to_thread(recycle, Path(library.path), path)
             await refresh_owned(session, [game.id])
             await session.commit()
         except Exception as exc:
             await session.rollback()
             log.exception("Could not import %s", game_name)
+            if old:
+                await _restore_rows(session, library, old)
             for c in new.values():
                 c.set(ImportResult.FAILED, game_id, f"{game_name}: {exc}")
             # Some files may have been placed before the failure.
@@ -494,11 +520,13 @@ class Importer:
             names.add(rest.split("/")[0] if "/" in rest else PurePosixPath(rest).stem)
         return names
 
-    async def _base_name(self, session: AsyncSession, game: Game, romset: Romset) -> str:
+    async def _base_name(
+        self, session: AsyncSession, game: Game, romset: Romset, fresh: bool = False
+    ) -> str:
         stored = await session.scalar(
             select(StoredFile.path).where(StoredFile.game_id == game.id).limit(1)
         )
-        if stored:  # keep using the name the game already has on disk
+        if stored and not fresh:  # keep using the name the game already has on disk
             rest = stored[len(romset.folder_name) + 1 :]
             return rest.split("/")[0] if "/" in rest else PurePosixPath(rest).stem
         return unique_name(
@@ -563,10 +591,11 @@ class Importer:
         romset: Romset,
         new: dict[int, Candidate],
         folder: bool,
+        fresh: bool = False,
     ) -> None:
         """Raw files: flat `<romset>/<Game>.<ext>` for one file, else `<romset>/<Game>/`."""
         library = romset.library
-        base = await self._base_name(session, game, romset)
+        base = await self._base_name(session, game, romset, fresh)
         roms = {r.id: r for r in game.roms}
         for rom_id, c in new.items():
             rom = roms[rom_id]
@@ -597,6 +626,7 @@ class Importer:
         romset: Romset,
         stored: list[StoredFile],
         new: dict[int, Candidate],
+        fresh: bool = False,
     ) -> None:
         library = romset.library
         root = Path(library.path)
@@ -617,10 +647,10 @@ class Importer:
 
         if fmt == StoredFormat.RAW:
             multi = len(required_roms(game.roms)) > 1 or bool(stored)
-            await self._place_raw(session, game, romset, new, folder=multi)
+            await self._place_raw(session, game, romset, new, folder=multi, fresh=fresh)
             return
 
-        base = await self._base_name(session, game, romset)
+        base = await self._base_name(session, game, romset, fresh)
         if fmt == StoredFormat.TORRENTZIP:
             rel = f"{romset.folder_name}/{base}.zip"
             tmp = new_temp_path(root, ".zip")
@@ -629,7 +659,9 @@ class Importer:
                 await asyncio.to_thread(write_torrentzip, tmp, members)
             except TooLargeForZip:
                 tmp.unlink(missing_ok=True)
-                await self._place_raw(session, game, romset, new, folder=len(files) > 1)
+                await self._place_raw(
+                    session, game, romset, new, folder=len(files) > 1, fresh=fresh
+                )
                 return
             expected = {_zip_member_name(rom.name): h.full.sha1 for rom, _p, h in files}
             await asyncio.to_thread(verify_zip, tmp, expected)
@@ -687,7 +719,10 @@ class Importer:
         if len(chd_sources) == 1 and all(c.from_chd for c in new.values()):
             # Already a CHD of exactly these tracks: keep it as it is.
             src = next(iter(chd_sources))
-            await asyncio.to_thread(copy_file, src, tmp)
+            try:  # a CHD from this library (a rename): link instead of copying gigabytes
+                await asyncio.to_thread(os.link, src, tmp)
+            except OSError:
+                await asyncio.to_thread(copy_file, src, tmp)
             contents = [e for e in contents if not is_sheet(e["name"])]
         else:
             build = new_temp_path(root)
@@ -774,6 +809,8 @@ class Importer:
                 "source_size": source.size,
                 "source_mtime_ns": source.mtime_ns,
             }
+            if not self.history:
+                continue
             if source.skipped:
                 self.summary.unmatched += len(source.skipped)
                 session.add(
@@ -845,6 +882,25 @@ class Importer:
                 shutil.move(path, target)
         except OSError:
             log.warning("Could not clean up %s", path, exc_info=True)
+
+
+def _snapshot(s: StoredFile) -> dict[str, Any]:
+    cols = ("game_id", "library_id", "path", "format", "size", "sha1", "device", "inode")
+    return {c: getattr(s, c) for c in (*cols, "contents", "sheets", "verified_at")}
+
+
+async def _restore_rows(session: AsyncSession, library: Library, old: list[dict[str, Any]]) -> None:
+    """Record a game's previous files again after a failed replace."""
+    root = Path(library.path)
+    for o in old:
+        taken = await session.scalar(
+            select(StoredFile.id).where(
+                StoredFile.library_id == o["library_id"], StoredFile.path == o["path"]
+            )
+        )
+        if taken is None and await asyncio.to_thread((root / o["path"]).is_file):
+            session.add(StoredFile(**o))
+    await session.commit()
 
 
 def _batches(files: list[Path]) -> list[list[Path]]:

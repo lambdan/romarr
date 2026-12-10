@@ -1,4 +1,12 @@
-from romarr.jobs import builtin, dats, exports, importing, scans  # noqa: F401  (registers job kinds)
+from romarr.jobs import (  # noqa: F401
+    backups,
+    builtin,
+    dats,
+    exports,
+    importing,
+    library,
+    scans,
+)  # registers job kinds
 from romarr.jobs.queue import PRIORITY_SCHEDULED, PRIORITY_USER, enqueue
 from romarr.jobs.registry import JobCancelled, JobContext, all_kinds, get_kind, job_kind
 

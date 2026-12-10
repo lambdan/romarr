@@ -21,15 +21,6 @@ ALPHA = blob("alpha")
 BETA = blob("beta", 8192)
 
 
-@pytest.fixture
-async def lib(client, tmp_path) -> Path:
-    root = tmp_path / "roms"
-    root.mkdir()
-    r = await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
-    assert r.status_code == 201, r.text
-    return root
-
-
 async def add_dat(client, data: bytes, library_id: int = 1) -> dict:
     r = await client.post(
         "/api/dats", files={"file": ("x.dat", data)}, data={"library_id": str(library_id)}

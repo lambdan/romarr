@@ -94,6 +94,7 @@ def _record(library: Library, rel: str, final: Path, data: dict[str, Any]) -> St
         size=st.st_size,
         device=st.st_dev,
         inode=st.st_ino,
+        verified_at=datetime.now(UTC),  # callers verify before placing
         **data,
     )
 

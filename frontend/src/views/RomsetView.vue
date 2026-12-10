@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, type GameCollection, type GameFilter, type GamePage, type Job, type Romset, type StorageFormat } from '../api'
+import RomsetMaintenance from '../components/RomsetMaintenance.vue'
 import RomsetProgress from '../components/RomsetProgress.vue'
 import { debounce } from '../debounce'
 import { formatBytes, formatTime } from '../format'
@@ -131,7 +132,7 @@ async function setFormat(event: Event) {
   }
 }
 
-const scanning = ref(false)
+const running = ref<'scan' | 'verify' | null>(null)
 const collections = ref<GameCollection[]>([])
 const manualCollections = computed(() => collections.value.filter((c) => c.kind === 'manual'))
 
@@ -154,21 +155,22 @@ async function addToCollection(event: Event) {
   }
 }
 
-/** Adopt files put in the romset folder by hand. */
-async function scan() {
-  scanning.value = true
+async function runJob(what: 'scan' | 'verify') {
+  running.value = what
+  error.value = notice.value = null
   try {
-    let job = await api.post<Job>(`/romsets/${romsetId.value}/scan`, {})
+    let job = await api.post<Job>(`/romsets/${romsetId.value}/${what}`, {})
     while (job.status === 'queued' || job.status === 'running') {
       await new Promise((r) => setTimeout(r, 1000))
       job = await api.get<Job>(`/jobs/${job.id}`)
     }
     if (job.status === 'failed') error.value = job.error
+    else notice.value = job.message
     await reload()
   } catch (e) {
     error.value = (e as Error).message
   } finally {
-    scanning.value = false
+    running.value = null
   }
 }
 
@@ -204,8 +206,11 @@ onMounted(async () => {
     <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
       <h1 class="h3 mb-0 me-auto">{{ romset.name }}</h1>
       <RouterLink :to="`/export?romset=${romset.id}`" class="btn btn-outline-primary btn-sm">Export</RouterLink>
-      <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="scanning" @click="scan">
-        {{ scanning ? 'Scanning…' : 'Scan folder' }}
+      <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="!!running" title="Adopt files put in the folder by hand, forget deleted ones" @click="runJob('scan')">
+        {{ running === 'scan' ? 'Scanning…' : 'Scan folder' }}
+      </button>
+      <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="!!running" title="Re-read every file and compare checksums (bitrot)" @click="runJob('verify')">
+        {{ running === 'verify' ? 'Checking…' : 'Check files' }}
       </button>
       <button class="btn btn-outline-danger btn-sm" type="button" @click="remove">Remove romset</button>
     </div>
@@ -215,11 +220,12 @@ onMounted(async () => {
       · <span class="font-monospace">{{ romset.path }}</span>
     </div>
     <div class="d-flex flex-wrap gap-2 align-items-center mb-3 small">
-      <label for="storage-format" class="text-body-secondary">Store new games as</label>
+      <label for="storage-format" class="text-body-secondary">Store games as</label>
       <select id="storage-format" class="form-select form-select-sm w-auto" :value="romset.storage_format" @change="setFormat">
         <option v-for="f in formats" :key="f.value" :value="f.value">{{ f.label }}</option>
       </select>
     </div>
+    <RomsetMaintenance :romset-id="romset.id" :format="romset.storage_format" @changed="reload" />
     <RomsetProgress :counts="romset.counts" :height="10" />
     <div class="small text-body-secondary mt-1 mb-3">
       {{ romset.counts.owned.toLocaleString() }} of {{ romset.counts.wanted.toLocaleString() }} wanted games owned
