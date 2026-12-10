@@ -1,0 +1,205 @@
+import io
+import shutil
+import zipfile
+from pathlib import Path
+
+import pytest
+from conftest import run_queued_jobs
+from romfactory import blob, cd_image, cue_for, make_dat
+from test_import import GBA, add_dat, games, upload
+
+from romarr.api.exports import ExportRequest, encode_spec
+from romarr.exports.plan import ExportOptions, ExportSource
+from romarr.files import chd
+
+ROMS = {
+    "Alpha (USA)": blob("a-usa"),
+    "Alpha (Europe)": blob("a-eur"),
+    "Alpha (USA) (Rev 1)": blob("a-usa-r1"),
+    "Beta Quest (Japan)": blob("b-jp"),
+    "Zeta (USA) (Beta)": blob("z-beta"),
+}
+
+
+@pytest.fixture
+async def lib(client, tmp_path) -> Path:
+    root = tmp_path / "roms"
+    root.mkdir()
+    await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
+    await add_dat(client, make_dat(GBA, {n: [(f"{n}.gba", d)] for n, d in ROMS.items()}))
+    await upload(client, *[(f"{n}.gba", d) for n, d in ROMS.items()])
+    return root
+
+
+async def preview(client, source, **options):
+    r = await client.post("/api/exports/preview", json={"source": source, "options": options})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def export_folder(client, dest, source, **options) -> dict:
+    r = await client.post(
+        "/api/exports/folder", json={"source": source, "options": options, "destination": str(dest)}
+    )
+    assert r.status_code == 202, r.text
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded", job
+    return job["result"]
+
+
+async def test_collections_manual_and_rules(client, lib):
+    ids = {g["name"]: g["id"] for g in (await games(client)).values()}
+    manual = (await client.post("/api/collections", json={"name": "Favourites"})).json()
+    r = await client.post(
+        f"/api/collections/{manual['id']}/games", json={"game_ids": [ids["Beta Quest (Japan)"]]}
+    )
+    assert r.json()["games"] == 1 and r.json()["owned"] == 1
+    assert (await client.post("/api/collections", json={"name": "favourites"})).status_code == 409
+
+    rules = await client.post(
+        "/api/collections",
+        json={"name": "Best of", "kind": "rules", "rules": {"romset_ids": [1], "one_g1r": True}},
+    )
+    best = rules.json()
+    page = (await client.get(f"/api/collections/{best['id']}/games")).json()
+    assert [g["name"] for g in page["items"]] == ["Alpha (USA) (Rev 1)", "Beta Quest (Japan)"]
+
+    await client.patch(f"/api/collections/{best['id']}", json={"rules": {"query": "alpha"}})
+    page = (await client.get(f"/api/collections/{best['id']}/games")).json()
+    assert page["total"] == 3
+    assert (
+        await client.post(f"/api/collections/{best['id']}/games", json={"game_ids": [1]})
+    ).status_code == 400
+
+
+async def test_preview_naming_and_layouts(client, lib):
+    p = await preview(client, {"romset_id": 1})
+    assert p["games"] == 5 and p["sizes_known"]
+    assert [e["path"] for e in p["entries"]][:2] == [
+        "Alpha (Europe).zip",
+        "Alpha (USA).zip",
+    ]
+
+    p = await preview(client, {"romset_id": 1}, one_g1r=True, naming="goodset", format="raw")
+    assert [e["path"] for e in p["entries"]] == [
+        "Alpha (U) (V1.1) [!].gba",
+        "Beta Quest (J) [!].gba",
+    ]
+
+    p = await preview(client, {"romset_id": 1}, layout="alpha")
+    assert {e["path"].split("/")[0] for e in p["entries"]} == {"A", "B", "Z"}
+
+    p = await preview(client, {"romset_id": 1}, layout="chunks", max_per_folder=10)
+    assert all(e["path"].startswith("1 Alp-Zet/") for e in p["entries"])
+
+    p = await preview(client, {"romset_id": 1}, preset="pocket")
+    assert p["entries"][0]["path"] == "Assets/gba/common/Alpha (Europe).gba"
+
+
+async def test_browser_download_is_a_valid_zip(client, lib):
+    spec = encode_spec(
+        ExportRequest(
+            source=ExportSource(romset_id=1), options=ExportOptions(format="raw", one_g1r=True)
+        )
+    )
+    r = await client.get(f"/api/exports/download?spec={spec}")
+    assert r.status_code == 200
+    assert int(r.headers["content-length"]) == len(r.content)
+    assert "Nintendo - Game Boy Advance.zip" in r.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.testzip() is None
+        assert zf.namelist() == ["Alpha (USA) (Rev 1).gba", "Beta Quest (Japan).gba"]
+        assert zf.read("Beta Quest (Japan).gba") == ROMS["Beta Quest (Japan)"]
+
+
+async def test_folder_export_hardlinks_and_skips_unchanged(client, lib, tmp_path):
+    dest = tmp_path / "export" / "gba"
+    result = await export_folder(client, dest, {"romset_id": 1})
+    assert result["linked"] == 5
+    stored = lib / GBA / "Beta Quest (Japan).zip"
+    assert (dest / "Beta Quest (Japan).zip").stat().st_ino == stored.stat().st_ino
+
+    again = await export_folder(client, dest, {"romset_id": 1})
+    assert again["skipped"] == 5 and again["written"] == 0
+
+    raw = await export_folder(client, tmp_path / "raw", {"romset_id": 1}, format="raw")
+    assert raw["written"] == 5
+    assert (tmp_path / "raw" / "Alpha (USA).gba").read_bytes() == ROMS["Alpha (USA)"]
+
+
+async def test_folder_export_rejects_romset_folders(client, lib):
+    r = await client.post(
+        "/api/exports/folder",
+        json={"source": {"romset_id": 1}, "destination": str(lib / GBA / "x")},
+    )
+    assert r.status_code == 400
+
+
+@pytest.mark.skipif(not shutil.which("7z") and not shutil.which("7zz"), reason="needs 7-Zip")
+async def test_7z_export(client, lib, tmp_path):
+    await export_folder(client, tmp_path / "7z", {"romset_id": 1}, format="7z", one_g1r=True)
+    from romarr.files.archives import extract
+
+    out = extract(tmp_path / "7z" / "Beta Quest (Japan).7z", tmp_path / "x")
+    assert [p.read_bytes() for p in out] == [ROMS["Beta Quest (Japan)"]]
+
+
+async def test_multi_disc_playlist(client, tmp_path):
+    root = tmp_path / "roms"
+    root.mkdir()
+    await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
+    discs = {}
+    for n in (1, 2):
+        name = f"Epic (USA) (Disc {n})"
+        discs[name] = [
+            (f"{name}.cue", cue_for(f"{name}.bin")),
+            (f"{name}.bin", cd_image(f"d{n}", 10)),
+        ]
+    await add_dat(client, make_dat("Sony - PlayStation", discs))
+    await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+    await upload(client, *[(n, d) for files in discs.values() for n, d in files])
+    p = await preview(client, {"romset_id": 1}, format="raw")
+    paths = [e["path"] for e in p["entries"]]
+    assert "Epic (USA) (Disc 1)/Epic (USA) (Disc 1).cue" in paths
+    assert "Epic (USA).m3u" in paths
+    await export_folder(client, tmp_path / "out", {"romset_id": 1}, format="raw")
+    assert (tmp_path / "out" / "Epic (USA).m3u").read_text().splitlines() == [
+        "Epic (USA) (Disc 1)/Epic (USA) (Disc 1).cue",
+        "Epic (USA) (Disc 2)/Epic (USA) (Disc 2).cue",
+    ]
+
+
+async def test_retroarch_preset_with_libretro_system_dat(client, lib, tmp_path):
+    bios = blob("gba-bios", 16384)
+    await add_dat(client, make_dat("System", {GBA: [("gba_bios.bin", bios)]}))
+    await upload(client, ("bios.bin", bios))
+    p = await preview(client, {"romset_id": 1}, preset="retroarch", include_bios=True, one_g1r=True)
+    paths = [e["path"] for e in p["entries"]]
+    assert f"roms/{GBA}/Beta Quest (Japan).zip" in paths
+    assert "system/gba_bios.bin" in paths
+    await export_folder(
+        client, tmp_path / "ra", {"romset_id": 1}, preset="retroarch", include_bios=True
+    )
+    assert (tmp_path / "ra" / "system" / "gba_bios.bin").read_bytes() == bios
+
+
+@pytest.mark.skipif(not chd.available(), reason="needs chdman")
+async def test_chd_exports_back_to_original_bin_cue(client, tmp_path):
+    root = tmp_path / "roms"
+    root.mkdir()
+    await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
+    cue, image = cue_for("Disc (USA).bin"), cd_image("chd-export")
+    await add_dat(
+        client,
+        make_dat(
+            "Sony - PlayStation",
+            {"Disc (USA)": [("Disc (USA).cue", cue), ("Disc (USA).bin", image)]},
+        ),
+    )
+    await upload(client, ("Disc (USA).cue", cue), ("Disc (USA).bin", image))
+    assert (root / "Sony - PlayStation" / "Disc (USA).chd").exists()
+    await export_folder(client, tmp_path / "out", {"romset_id": 1}, format="raw")
+    out = tmp_path / "out" / "Disc (USA)"
+    assert (out / "Disc (USA).cue").read_bytes() == cue
+    assert (out / "Disc (USA).bin").read_bytes() == image

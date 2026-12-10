@@ -133,6 +133,15 @@ Private repo to start. Maybe public later.
 
 ## Exports & sync
 
+- Implemented in M4:
+    - 1G1R groups by parent/clone from the DAT, else by title with tags stripped (Retool clone lists not yet). Rank: owned first (exports), then the region/language priority from Settings, no Alt, latest revision. Betas/protos/demos and BIOS are skipped unless asked; all discs of the chosen version are kept.
+    - Collections are hand-picked or rule-based (romsets, systems, name contains, 1G1R, wanted only, owned/missing). Rules are evaluated live, never stored as game lists.
+    - GoodSet naming is an approximation from the No-Intro name (region codes, `(V1.1)` for Rev, `[!]` for verified releases); it is not a GoodTools database.
+    - Exports: only owned games. Formats: as stored, uncompressed (zips unpacked, CHDs back to the original bin/cue using the stored cue text), zip (TorrentZip) or 7z per game. Layouts: flat, A–Z, max N per folder (discs of one game stay together). A folder per system when the export spans several. Multi-disc games get an `.m3u`.
+    - Browser download is a streamed, stored (no compression) ZIP64 with an exact Content-Length; it can't build archives or extract CHDs, so those games are kept as stored there. The spec travels as base64url JSON in the URL so it's a plain link.
+    - Export to folder is a job: staged in `<dest>/.romarr-export-tmp`, renamed into place, unchanged files skipped, library files hardlinked when possible. Destinations inside `/config` or a romset folder are refused. Compose mounts `/export`.
+    - Presets: Analogue Pocket (`Assets/<platform>/common/`, uncompressed, systems without a core skipped) and RetroArch (`roms/<system>/`, BIOS into `system/` from a romset imported from libretro's `System.dat`, whose game names are system names).
+
 - Browser download: streamed zip with ZIP64. Already-compressed files are stored in it without recompressing, so the size is known up front (progress bar, resumable). 7z exports need temp space.
 - Export to folder (a mounted `/export` volume) for big sets. Raw formats can be exported as hardlinks (instant).
 - Layout presets and naming conventions: see Web UI ramblings.
@@ -177,6 +186,6 @@ Notes:
 - M1 (done): Systems, DAT import (Logiqx, clrmamepro, daily pack), romsets, wanted toggles, overview, search, game detail.
 - M2 (done): Import pipeline. Hashing + cache, headers, matching, safe file operations, TorrentZip, CHD, hardlinks, recycle bin, browser upload + `/import` folder, Unmatched queue, Activity page.
 - M3 (done): Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
-- M4: Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
+- M4 (done): Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
 - M5: Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
 - M6: Sync profiles, patches, cover art, RVZ, API key + password.

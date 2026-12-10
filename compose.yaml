@@ -12,7 +12,8 @@ services:
     volumes:
       - ./data/config:/config # logs, backups
       - ./data/roms:/roms # a library: add /roms in Settings
-      - ./data/import:/import # drop files here to import them (coming later)
+      - ./data/import:/import # drop files here to import them
+      - ./data/export:/export # exports to folders go here
     depends_on:
       db:
         condition: service_healthy
