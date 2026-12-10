@@ -1,0 +1,15 @@
+# Postgres only, for local development and tests:
+#   docker compose -f compose.dev.yaml up -d
+name: romarr-dev
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: romarr
+      POSTGRES_PASSWORD: romarr
+      POSTGRES_DB: romarr
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ./data/dev-postgres:/var/lib/postgresql/data

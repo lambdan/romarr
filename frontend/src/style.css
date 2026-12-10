@@ -1,0 +1,117 @@
+/* Dark theme in the colors of the mockups, on top of Bootstrap's dark mode. */
+[data-bs-theme='dark'] {
+  --bs-body-bg: #1e2128;
+  --bs-body-color: #e6e8ee;
+  --bs-secondary-color: #9aa3b2;
+  --bs-border-color: #343946;
+  --bs-tertiary-bg: #262a33;
+  --bs-link-color: #7cbcff;
+  --bs-link-hover-color: #b3d8ff;
+  --bs-link-color-rgb: 124, 188, 255;
+  --bs-link-hover-color-rgb: 179, 216, 255;
+}
+
+body {
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.btn-primary {
+  --bs-btn-bg: #5aa9ff;
+  --bs-btn-border-color: #5aa9ff;
+  --bs-btn-color: #0b1220;
+  --bs-btn-hover-bg: #7cbcff;
+  --bs-btn-hover-border-color: #7cbcff;
+  --bs-btn-hover-color: #0b1220;
+  --bs-btn-active-bg: #7cbcff;
+  --bs-btn-active-border-color: #7cbcff;
+  --bs-btn-active-color: #0b1220;
+  --bs-btn-disabled-bg: #5aa9ff;
+  --bs-btn-disabled-border-color: #5aa9ff;
+  --bs-btn-disabled-color: #0b1220;
+}
+
+.card {
+  --bs-card-bg: #262a33;
+  --bs-card-border-color: #343946;
+  --bs-card-border-radius: 12px;
+}
+
+.table {
+  --bs-table-bg: transparent;
+}
+
+.sidebar {
+  flex: 1 1 200px;
+  max-width: 240px;
+  background: #16181d;
+  padding: 20px 12px;
+}
+
+.sidebar .brand {
+  font-weight: 700;
+  font-size: 20px;
+  padding: 4px 14px 20px;
+  letter-spacing: -0.02em;
+}
+
+.sidebar .brand span {
+  color: #5aa9ff;
+}
+
+.sidebar .nav-link {
+  color: #c3c9d4;
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.sidebar .nav-link:hover {
+  background: #262a33;
+  color: #fff;
+}
+
+.sidebar .nav-link.active {
+  background: #2b3240;
+  color: #fff;
+  font-weight: 600;
+}
+
+.content {
+  flex: 999 1 560px;
+  min-width: 0;
+  max-width: 1200px;
+  padding: 24px 32px 40px;
+}
+
+/* On a phone the sidebar becomes a row of links above the page. */
+@media (max-width: 760px) {
+  .sidebar {
+    max-width: none;
+    flex-basis: 100%;
+    padding: 12px;
+  }
+  .sidebar .nav {
+    flex-direction: row !important;
+    flex-wrap: wrap;
+  }
+  .sidebar .brand {
+    padding-bottom: 8px;
+  }
+  .content {
+    padding: 16px;
+  }
+}
+
+.stat-label {
+  font-size: 13px;
+  color: var(--bs-secondary-color);
+}
+
+.stat-value {
+  font-size: 28px;
+  font-weight: 600;
+  margin-top: 6px;
+}
+
+.font-monospace {
+  font-size: 0.85em;
+}
