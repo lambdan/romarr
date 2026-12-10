@@ -2,7 +2,7 @@
 
 import hashlib
 import zlib
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import escape, quoteattr
 
 
 def blob(seed: str, size: int = 4096) -> bytes:
@@ -20,7 +20,7 @@ def rom_xml(name: str, data: bytes, *, crc_only: bool = False) -> str:
 
 def make_dat(name: str, games: dict[str, list[tuple[str, bytes]]], version: str = "1") -> bytes:
     body = "".join(
-        f"<game name={quoteattr(g)}><description>{g}</description>"
+        f"<game name={quoteattr(g)}><description>{escape(g)}</description>"
         + "".join(rom_xml(n, d) for n, d in roms)
         + "</game>"
         for g, roms in games.items()

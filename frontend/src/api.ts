@@ -91,6 +91,8 @@ export interface AppSettings {
   verify_interval_days: number
   verify_every_minutes: number
   backup_keep: number
+  cover_art_online: boolean
+  cover_art_folder: string | null
 }
 
 export interface Tool {

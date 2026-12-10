@@ -2,15 +2,19 @@ import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from romarr.api.romsets import Ref
+from romarr.covers import KINDS, find_cover
 from romarr.db import SessionDep
 from romarr.files.ops import remove_stored
 from romarr.importing.matching import missing_roms, refresh_owned
 from romarr.models import Game, Romset, StoredFile, System
+from romarr.nointro import without_disc
+from romarr.settings import load_settings
 
 router = APIRouter(prefix="/api/games", tags=["games"])
 
@@ -146,3 +150,23 @@ async def patch_game(game_id: int, body: GamePatch, session: SessionDep) -> Game
     game.wanted = body.wanted
     await session.commit()
     return await _detail(session, game)
+
+
+@router.get("/{game_id}/cover")
+async def cover(game_id: int, session: SessionDep, kind: str = "boxart") -> FileResponse:
+    """Box art (or kind=title/snap) from libretro-thumbnails, if enabled in Settings."""
+    if kind not in KINDS:
+        raise HTTPException(400, f"kind must be one of {', '.join(KINDS)}")
+    game = await session.get(Game, game_id)
+    if game is None:
+        raise HTTPException(404, "Game not found")
+    system = await session.get(System, game.system_id)
+    settings = await load_settings(session)
+    folder = Path(settings.cover_art_folder) if settings.cover_art_folder else None
+    names = list(dict.fromkeys(n for n in (game.name, game.clone_of, without_disc(game.name)) if n))
+    path = await find_cover(
+        system.name if system else "", kind, names, folder, settings.cover_art_online
+    )
+    if path is None:
+        raise HTTPException(404, "No cover art")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
