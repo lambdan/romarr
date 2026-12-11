@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, type GameCollection, type GameFilter, type GamePage, type Job, type Romset, type StorageFormat } from '../api'
+import RomsetLibrary from '../components/RomsetLibrary.vue'
 import RomsetMaintenance from '../components/RomsetMaintenance.vue'
 import RomsetProgress from '../components/RomsetProgress.vue'
 import { debounce } from '../debounce'
@@ -175,6 +176,12 @@ async function runJob(what: 'scan' | 'verify') {
   }
 }
 
+async function libraryChanged(message: string) {
+  error.value = null
+  notice.value = message
+  await reload()
+}
+
 async function remove() {
   if (!romset.value) return
   if (!confirm(`Remove "${romset.value.name}" and its game list from romArr? Files on disk are not touched.`)) return
@@ -225,6 +232,9 @@ onMounted(async () => {
       <select id="storage-format" class="form-select form-select-sm w-auto" :value="romset.storage_format" @change="setFormat">
         <option v-for="f in formats" :key="f.value" :value="f.value">{{ f.label }}</option>
       </select>
+    </div>
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-3 small">
+      <RomsetLibrary :romset="romset" @changed="libraryChanged" />
     </div>
     <RomsetMaintenance :romset-id="romset.id" :format="romset.storage_format" @changed="reload" />
     <RomsetProgress :counts="romset.counts" :height="10" />

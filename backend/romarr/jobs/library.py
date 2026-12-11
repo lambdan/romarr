@@ -3,6 +3,8 @@ storage format change, and the incremental bitrot check."""
 
 import asyncio
 import logging
+import os
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,7 @@ from sqlalchemy import func, or_, select
 
 from romarr.files import chd
 from romarr.files.hashing import sha1_file
-from romarr.files.ops import recycle
+from romarr.files.ops import _remove_empty_parents, place, recycle
 from romarr.importing.layout import (
     ApplyResult,
     apply_moves,
@@ -20,6 +22,8 @@ from romarr.importing.layout import (
     rebuild_games,
 )
 from romarr.importing.matching import refresh_owned
+from romarr.importing.pipeline import _IMPORT_LOCK, FREE_SPACE_MARGIN
+from romarr.jobs.queue import PRIORITY_USER, enqueue
 from romarr.jobs.registry import JobContext, job_kind
 from romarr.models import (
     Game,
@@ -109,6 +113,150 @@ async def repack_games(ctx: JobContext) -> dict[str, Any]:
     if ids and not done:
         raise OSError("No game could be repacked: see the log")
     return {"repacked": done, "failed": len(ids) - done}
+
+
+@job_kind("library.move_romset", "Move a romset to another library")
+async def move_romset(ctx: JobContext) -> dict[str, Any]:
+    """payload: romset_id, library_id, move (bool, default true).
+
+    With move, every file is copied to the same place under the new library (hardlinked to
+    an identical file already there, or renamed if both are on one filesystem), checked
+    against its SHA-1, then the original is deleted. The romset switches over once all its
+    files are there, so a failed or interrupted move is finished by running it again.
+    Without move, the files are expected to be there already (moved by hand): the romset is
+    pointed at the new library and a library scan checks it.
+    """
+    move = ctx.payload.get("move", True)
+    async with _IMPORT_LOCK:  # no import places files in this romset meanwhile
+        async with ctx.session() as session:
+            romset = await session.get(Romset, ctx.payload["romset_id"])
+            target = await session.get(Library, ctx.payload["library_id"])
+            if romset is None or target is None:
+                raise ValueError("The romset or library no longer exists")
+            name, folder, target_id = romset.name, romset.folder_name, target.id
+            old_folder = Path(romset.library.path) / folder
+            target_root = Path(target.path)
+            stored = list(
+                await session.scalars(
+                    select(StoredFile)
+                    .join(Game, Game.id == StoredFile.game_id)
+                    .where(Game.romset_id == romset.id, StoredFile.library_id != target.id)
+                    .order_by(StoredFile.path)
+                )
+            )
+            if not move:
+                for st in stored:
+                    st.library_id = target.id
+                    try:
+                        info = await asyncio.to_thread((target_root / st.path).stat)
+                        st.device, st.inode = info.st_dev, info.st_ino
+                    except OSError:
+                        pass  # the library scan forgets it, unless the whole folder is missing
+                romset.library_id = target.id
+                await session.commit()
+                await enqueue(session, "library.scan", {"romset_id": romset.id}, PRIORITY_USER)
+                await ctx.progress(1.0, f"{name} now uses {target.name}")
+                return {"moved": 0, "repointed": len(stored)}
+            need = sum(st.size for st in stored)
+            free = (await asyncio.to_thread(shutil.disk_usage, target_root)).free
+            if free < need + FREE_SPACE_MARGIN:
+                raise OSError(f"Not enough free space in {target.name} for {name}")
+            ids = [st.id for st in stored]
+
+        moved = missing = 0
+        failed: list[str] = []
+        for i, sid in enumerate(ids):
+            async with ctx.session() as session:
+                st = await session.get(StoredFile, sid)
+                target = await session.get(Library, target_id)
+                if st is None or target is None:
+                    continue
+                await ctx.progress(i / max(len(ids), 1), f"Moving {st.path}")
+                old_lib = await session.get(Library, st.library_id)
+                assert old_lib is not None
+                old_root = Path(old_lib.path)
+                src = old_root / st.path
+                try:
+                    there = await session.scalar(
+                        select(StoredFile).where(
+                            StoredFile.library_id == target_id, StoredFile.path == st.path
+                        )
+                    )
+                    if there is None or there.game_id != st.game_id:
+                        if not await asyncio.to_thread(src.is_file):
+                            missing += 1  # deleted by hand: nothing to move
+                            await session.delete(st)
+                            await session.commit()
+                            continue
+                        # An identical file already in the new library: link to it.
+                        twin = await session.scalar(
+                            select(StoredFile).where(
+                                StoredFile.library_id == target_id,
+                                StoredFile.sha1 == st.sha1,
+                                StoredFile.size == st.size,
+                                StoredFile.format == st.format,
+                            )
+                        )
+                        link_from = src
+                        if twin is not None and (target_root / twin.path).is_file():
+                            link_from = target_root / twin.path
+                        data = {
+                            "game_id": st.game_id,
+                            "format": st.format,
+                            "sha1": st.sha1,
+                            "contents": st.contents,
+                            "sheets": st.sheets,
+                        }
+                        await place(session, target, st.path, data, link_from=link_from,
+                                    stats=False)  # fmt: skip
+                    # (else: copied before an interruption, only the original is left to remove)
+                    await session.delete(st)
+                    await session.commit()
+                except OSError as exc:
+                    await session.rollback()
+                    log.warning("Could not move %s: %s", src, exc)
+                    failed.append(f"{st.path}: {exc}")
+                    continue
+                await asyncio.to_thread(_unlink_moved, old_root, src)
+                moved += 1
+
+        async with ctx.session() as session:
+            romset = await session.get(Romset, ctx.payload["romset_id"])
+            assert romset is not None
+            if failed:
+                await refresh_owned(session, set(
+                    await session.scalars(select(Game.id).where(Game.romset_id == romset.id))
+                ))  # fmt: skip
+                await session.commit()
+                raise OSError(
+                    f"{len(failed)} file(s) could not be moved (run the move again to finish): "
+                    + "; ".join(failed[:3])
+                )
+            romset.library_id = target_id
+            if missing:
+                await refresh_owned(session, set(
+                    await session.scalars(select(Game.id).where(Game.romset_id == romset.id))
+                ))  # fmt: skip
+            await session.commit()
+        await asyncio.to_thread(_remove_empty_tree, old_folder)
+    await ctx.progress(1.0, f"{name}: {moved} files moved")
+    return {"moved": moved, "missing": missing}
+
+
+def _unlink_moved(root: Path, path: Path) -> None:
+    path.unlink(missing_ok=True)
+    _remove_empty_parents(path.parent, root)
+
+
+def _remove_empty_tree(folder: Path) -> None:
+    """Remove the old romset folder if nothing (of the user's) is left in it."""
+    if not folder.is_dir():
+        return
+    for dirpath, _dirs, _files in os.walk(folder, topdown=False):
+        try:
+            os.rmdir(dirpath)
+        except OSError:
+            pass
 
 
 def _check(path: Path, stored: StoredFile) -> str | None:

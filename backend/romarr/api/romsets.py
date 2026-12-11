@@ -1,10 +1,13 @@
+import asyncio
+import shutil
 from datetime import datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from romarr.api.jobs import JobOut, job_out
 from romarr.catalog import GameFilter, apply_filter, counts_query, name_matches
@@ -346,6 +349,83 @@ async def repack(romset_id: int, session: SessionDep) -> JobOut:
     await _get_romset(session, romset_id)
     job = await enqueue(session, "library.repack", {"romset_id": romset_id}, PRIORITY_USER)
     return job_out(job)
+
+
+class LibraryChange(BaseModel):
+    library_id: int
+    move_files: bool = True
+
+
+class LibraryChangePlan(BaseModel):
+    files: int
+    bytes: int
+    source: str  # the romset folder now
+    target: str  # where it will be
+    free: int | None  # free space in the target library
+    problem: str | None = None  # why it can't be done
+
+
+async def _plan_library_change(
+    session: AsyncSession, romset: Romset, library_id: int
+) -> LibraryChangePlan:
+    target = await session.get(Library, library_id)
+    if target is None:
+        raise HTTPException(400, "Library not found")
+    files, size = (
+        await session.execute(
+            select(func.count(StoredFile.id), func.coalesce(func.sum(StoredFile.size), 0))
+            .join(Game, Game.id == StoredFile.game_id)
+            .where(Game.romset_id == romset.id, StoredFile.library_id != target.id)
+        )
+    ).one()
+    try:
+        free = (await asyncio.to_thread(shutil.disk_usage, target.path)).free
+    except OSError:
+        free = None
+    problem = None
+    clash = await session.scalar(
+        select(Romset.name).where(
+            Romset.library_id == target.id,
+            Romset.id != romset.id,
+            func.lower(Romset.folder_name) == romset.folder_name.lower(),
+        )
+    )
+    if target.id == romset.library_id:
+        problem = f"{romset.name} is already in {target.name}"
+    elif clash:
+        problem = f"{clash} already uses the folder {romset.folder_name} in {target.name}"
+    elif free is None:
+        problem = f"{target.path} can't be read: is the volume mounted?"
+    return LibraryChangePlan(
+        files=files,
+        bytes=int(size),
+        source=str(Path(romset.library.path) / romset.folder_name),
+        target=str(Path(target.path) / romset.folder_name),
+        free=free,
+        problem=problem,
+    )
+
+
+@router.get("/{romset_id}/library")
+async def preview_library_change(
+    romset_id: int, library_id: int, session: SessionDep
+) -> LibraryChangePlan:
+    """What moving the romset to another library involves."""
+    return await _plan_library_change(session, await _get_romset(session, romset_id), library_id)
+
+
+@router.post("/{romset_id}/library", status_code=202)
+async def change_library(romset_id: int, body: LibraryChange, session: SessionDep) -> JobOut:
+    """Put the romset in another library: move its files there (a job), or, with
+    move_files false, just point it there (the files were moved by hand)."""
+    romset = await _get_romset(session, romset_id)
+    plan = await _plan_library_change(session, romset, body.library_id)
+    if plan.problem:
+        raise HTTPException(400, plan.problem)
+    if body.move_files and plan.free is not None and plan.free < plan.bytes:
+        raise HTTPException(400, "Not enough free space in the new library")
+    payload = {"romset_id": romset_id, "library_id": body.library_id, "move": body.move_files}
+    return job_out(await enqueue(session, "library.move_romset", payload, PRIORITY_USER))
 
 
 @router.post("/{romset_id}/verify", status_code=202)

@@ -243,7 +243,8 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
                 await session.scalars(
                     select(StoredFile)
                     .join(Game, Game.id == StoredFile.game_id)
-                    .where(Game.romset_id == romset.id)
+                    # Only files in this library: a move to another library may be underway.
+                    .where(Game.romset_id == romset.id, StoredFile.library_id == library.id)
                 )
             )
             gone = [s for s in stored if not await asyncio.to_thread((root / s.path).exists)]

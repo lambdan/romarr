@@ -107,6 +107,7 @@ async def place(
     *,
     temp: Path | None = None,
     link_from: Path | None = None,
+    stats: bool = True,
 ) -> StoredFile:
     """Put a verified file at `<library>/<rel>` and record it as a StoredFile.
 
@@ -160,12 +161,13 @@ async def place(
     stored = await asyncio.to_thread(_record, library, rel, final, data)
     session.add(stored)
     inside = sum(int(e.get("size") or 0) for e in data.get("contents", []))
-    await bump(
-        session,
-        hardlinks_made=int(linked),
-        bytes_saved_hardlinks=stored.size if linked else 0,
-        bytes_saved_compression=max(0, inside - stored.size) if not linked else 0,
-    )
+    if stats:
+        await bump(
+            session,
+            hardlinks_made=int(linked),
+            bytes_saved_hardlinks=stored.size if linked else 0,
+            bytes_saved_compression=max(0, inside - stored.size) if not linked else 0,
+        )
     op.state = "done"
     await session.commit()
     return stored
