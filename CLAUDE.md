@@ -64,7 +64,7 @@ Private repo to start. Maybe public later.
 ## Stack & deployment
 
 - Python (FastAPI) backend + background worker (jobs queued in Postgres), Vue 3 + Bootstrap 5 frontend, served from one app container. Postgres in docker compose. DB migrations run automatically on start.
-- The image ships the external tools: `chdman` (mame-tools), 7-Zip (`7zz`, also reads rar), `xdelta3` (patches), and optionally `dolphin-tool` (RVZ, see Files on disk). Aim for amd64 + arm64 (Raspberry Pi, ARM NAS, Apple Silicon); if a tool only exists for amd64, that feature may be amd64-only.
+- The image ships the external tools: `chdman` (mame-tools), 7-Zip (`7zz`, also reads rar), `xdelta3` (patches), and `dolphin-tool` (RVZ, see Files on disk). Aim for amd64 + arm64 (Raspberry Pi, ARM NAS, Apple Silicon); if a tool only exists for amd64, that feature may be amd64-only.
 - `PUID`/`PGID` (linuxserver.io style) so files on disk aren't owned by root.
 - `/config` volume for logs, automatic backups, raw DAT files and cover art cache.
 - REST API with an API key (like the Arr apps). Password optional (defaults to none).
@@ -88,7 +88,7 @@ Private repo to start. Maybe public later.
     - Carts: TorrentZip or raw. TorrentZip-style zips (fixed timestamps, file order, compression) make the same ROM always give a byte-identical zip: needed for dedupe and hardlinks.
     - CDs: CHD (`chdman createcd`). PS2 DVDs: CHD (`createdvd`).
     - GameCube/Wii: RVZ (lossless, via `dolphin-tool`).
-        - Implemented in M6: Debian only packages `dolphin-tool` inside the full `dolphin-emu` (+500 MB, ~240 libraries, amd64 only in trixie), and a headless source build would take hours under arm64 emulation in CI. So the image has a build option, `--build-arg WITH_DOLPHIN=1`, and RVZ is used only when `dolphin-tool` is found (else GameCube/Wii stay raw, and `.rvz` files go to Unmatched). Settings: block size 128 KiB, zstd level 5 (Dolphin's suggestion); conversion is deterministic, so hardlink dedupe works. Placement is verified with `dolphin-tool verify -a sha1` (the SHA-1 of the disc, read straight from the RVZ, no temp space). Imported `.rvz` files are kept as they are; `.gcz`/`.wia` are converted. Uncompressed exports convert back to `.iso`. CI's Ubuntu has no `dolphin-tool`, so the RVZ tests only run in an image built with it.
+        - Implemented in M6: RVZ is used only when `dolphin-tool` is found (else GameCube/Wii stay raw, and `.rvz` files go to Unmatched). Since Dec 2026 the image always includes it: Debian trixie packages it (in `/usr/games`) only inside the full `dolphin-emu`, for amd64 and arm64; the user doesn't mind the ~650 MB. Settings: block size 128 KiB, zstd level 5 (Dolphin's suggestion); conversion is deterministic, so hardlink dedupe works. Placement is verified with `dolphin-tool verify -a sha1` (the SHA-1 of the disc, read straight from the RVZ, no temp space). Imported `.rvz` files are kept as they are; `.gcz`/`.wia` are converted. Uncompressed exports convert back to `.iso`. CI's Ubuntu has no `dolphin-tool`, so the RVZ tests skip in the backend job; the image job runs the whole suite inside the amd64 image on pull requests.
     - Very large discs (PS3, Xbox 360, Wii U): raw `.iso`, chosen per system (not by a size threshold). No store-only zip around a single file: it saves nothing, emulators can't read it, and it rules out instant hardlink exports.
     - Games made of several files: TorrentZip and CHD already hold them as one file. With raw storage (eg bin/cue kept as-is), a multi-file game gets its own folder, `<romset>/<Game Name>/`, so it's still one item and still playable. Single-file games stay flat in the romset folder.
     - Changing a romset's format runs a background repack job.
@@ -202,7 +202,7 @@ Notes:
 - Docker creates missing bind-mount folders as root; create `data/*` folders before starting containers.
 - CI runs Python 3.13 with `chdman`, 7-Zip and `xdelta3` installed. A local venv may lack some tools (their tests skip) or run another Python, so CI can fail where local runs pass. To run exactly what ships, run the suite inside the image:
   `docker build -t romarr:latest . && cd backend && docker run --rm --network host -v "$PWD":/src:ro -w /tmp -e PYTHONPATH=/src -e ROMARR_DATABASE_URL=postgresql+asyncpg://romarr:romarr@localhost:5432/romarr_test --entrypoint sh romarr:latest -c "pip install -q pytest pytest-asyncio httpx; cp -r /src/tests /src/pyproject.toml /tmp/ && python -m pytest -q tests/"`
-  Build with `--build-arg WITH_DOLPHIN=1` to also run the RVZ tests (CI can't: Ubuntu has no `dolphin-tool`).
+  This also runs the RVZ tests (Ubuntu has no `dolphin-tool`). On macOS, where the dev Postgres listens on loopback only, use `--network container:romarr-dev-db-1` instead of `--network host`. CI does the same on pull requests.
 - External tools can hang on bad input (`chdman createcd` spins forever on a cue without tracks). Imports run one at a time, so validate input before shelling out.
 - Frontend formatting: no Prettier config in the repo. If you run Prettier, use `--no-semi --single-quote --print-width 120` (the existing style) and only on files you changed; check the diff for unrelated rewraps.
 - The image job in CI occasionally fails on a network error in `npm ci` (ECONNRESET); re-run the failed job.

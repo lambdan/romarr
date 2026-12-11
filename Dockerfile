@@ -12,14 +12,12 @@ FROM python:3.13-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends mame-tools 7zip xdelta3 \
     && rm -rf /var/lib/apt/lists/*
-# Optional: dolphin-tool for RVZ (GameCube/Wii). Debian only ships it inside the full
-# emulator package, which adds about 500 MB, so it's off unless built with WITH_DOLPHIN=1.
-ARG WITH_DOLPHIN=0
-RUN if [ "$WITH_DOLPHIN" = "1" ]; then \
-        apt-get update \
-        && apt-get install -y --no-install-recommends dolphin-emu \
-        && rm -rf /var/lib/apt/lists/*; \
-    fi
+# dolphin-tool for RVZ (GameCube/Wii), in /usr/games. Debian only ships it inside the full
+# emulator package (about 650 MB with its libraries), for amd64 and arm64.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends dolphin-emu \
+    && rm -rf /var/lib/apt/lists/* \
+    && test -x /usr/games/dolphin-tool
 
 WORKDIR /app
 COPY backend/pyproject.toml ./

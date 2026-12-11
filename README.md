@@ -49,16 +49,9 @@ Then open http://localhost:6464.
 
 ### GameCube and Wii (RVZ)
 
-romArr stores GameCube/Wii discs as RVZ when `dolphin-tool` is available. Debian only packages
-it with the whole Dolphin emulator (about 500 MB extra, amd64 only), so the published image
-leaves it out and those discs are stored as `.iso`. To get RVZ, build the image yourself:
-
-```sh
-docker build --build-arg WITH_DOLPHIN=1 -t romarr:dolphin .
-```
-
-Then use `image: romarr:dolphin` in your compose file. Already imported discs can be repacked
-from the romset page.
+romArr stores GameCube/Wii discs as RVZ with `dolphin-tool`, which the image includes (Debian
+only packages it with the whole Dolphin emulator, so the image is about 650 MB bigger for it).
+Discs imported as `.iso` before can be repacked from the romset page.
 
 | Variable | Default | |
 |---|---|---|
