@@ -82,6 +82,7 @@ async def bulk_scan(ctx: JobContext) -> dict[str, Any]:
         progress=ctx.progress,
         prematch=True,
         queue_unmatched="loose" if ctx.payload.get("queue_unmatched") else "none",
+        remember_unmatched=True,
     )
     summary = await importer.run(files)
     async with ctx.session() as session:

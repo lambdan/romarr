@@ -21,6 +21,7 @@ import logging
 import os
 import shutil
 import uuid
+import zlib
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -55,6 +56,7 @@ from romarr.models import (
     Library,
     Rom,
     Romset,
+    SeenFile,
     StoredFile,
     StoredFormat,
     UnmatchedFile,
@@ -121,6 +123,8 @@ class Source:
     error: str | None = None
     # Archive members skipped by pre-matching (their CRC32 + size matches no ROM).
     skipped: list[str] = field(default_factory=list)
+    # The same, with what the listing says: (member path inside the source, size, CRC32).
+    skipped_members: list[tuple[str, int | None, str | None]] = field(default_factory=list)
 
 
 @dataclass(eq=False)
@@ -135,6 +139,7 @@ class Candidate:
     from_rvz: bool = False  # the .iso of an RVZ/GCZ/WIA
     container: Path | None = None  # the CHD/RVZ it came out of (may be inside an archive)
     hashes: Hashes | None = None
+    queued: bool = False  # went to the Unmatched queue
     matches: list[Rom] = field(default_factory=list)
     result: ImportResult | None = None
     game_id: int | None = None
@@ -218,6 +223,18 @@ def _filler_sha1s(size: int) -> frozenset[str]:
     return frozenset(hashlib.sha1(bytes([b]) * size).hexdigest() for b in (0x00, 0xFF))
 
 
+@functools.lru_cache(maxsize=256)
+def _filler_crcs(size: int) -> frozenset[str]:
+    return frozenset(f"{zlib.crc32(bytes([b]) * size):08x}" for b in (0x00, 0xFF))
+
+
+def is_filler_crc(size: int | None, crc32: str | None) -> bool:
+    """is_filler for an archive member, judged by the CRC32 + size from its listing."""
+    if size is None or crc32 is None:
+        return False
+    return size < MIN_PARTIAL_START or (size <= MAX_FILLER_CHECK and crc32 in _filler_crcs(size))
+
+
 def is_filler(size: int, sha1: str | None) -> bool:
     """A placeholder (under 64 bytes) or blank filler (only 00 or FF bytes, up to 1 MiB)."""
     if size < MIN_PARTIAL_START:
@@ -261,6 +278,7 @@ class Importer:
         recycle_root: Path | None = None,
         replace: set[int] | None = None,
         history: bool = True,
+        remember_unmatched: bool = False,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.source_kind = source_kind
@@ -281,6 +299,9 @@ class Importer:
         # files are retired once the new ones are in place.
         self.replace = replace or set()
         self.history = history  # record import history and stats
+        # Bulk scans: keep the checksums of files that match nothing (and aren't queued), so
+        # a DAT added later finds them without a rescan (see romarr.jobs.importing).
+        self.remember_unmatched = remember_unmatched
         self.placed: set[Path] = set()
         self._batch = (0, 1)
         self.work = work_root() / f"import-{uuid.uuid4().hex}"
@@ -384,7 +405,11 @@ class Importer:
             only = None
             if self.prematch:
                 only, skipped = await self._prematch(session, path)
-                source.skipped += [f"{name}/{m}" for m in skipped]
+                source.skipped += [f"{name}/{m.name}" for m in skipped]
+                inner = name.split("/", 1)[1] + "/" if "/" in name else ""
+                source.skipped_members += [
+                    (inner + m.name.replace("\\", "/"), m.size, m.crc32) for m in skipped
+                ]
                 if only is not None and not only:
                     return []
             dest = self.work / uuid.uuid4().hex
@@ -414,7 +439,7 @@ class Importer:
 
     async def _prematch(
         self, session: AsyncSession, archive: Path
-    ) -> tuple[set[str] | None, list[str]]:
+    ) -> tuple[set[str] | None, list[archives.Member]]:
         """Members worth extracting, judged by CRC32 + size from the archive listing.
         Returns (None, []) when the archive can't be listed: then everything is extracted."""
         members = await asyncio.to_thread(archives.list_members, archive)
@@ -428,7 +453,8 @@ class Importer:
                 select(Rom.crc32, Rom.size).where(Rom.crc32.in_(crc_list[i : i + 2000]))
             )
             known.update((crc, size) for crc, size in rows)
-        only, skipped = set(), []
+        only: set[str] = set()
+        skipped: list[archives.Member] = []
         for m in members:
             lower = m.name.lower()
             if (
@@ -439,7 +465,7 @@ class Importer:
             ):
                 only.add(m.name.replace("\\", "/"))
             else:
-                skipped.append(m.name)
+                skipped.append(m)
         return only, skipped
 
     async def _hash(self, session: AsyncSession, c: Candidate) -> Hashes:
@@ -874,6 +900,7 @@ class Importer:
         c.message = "No game in any romset has this checksum"
         if self.queue_unmatched == "none" or (self.queue_unmatched == "loose" and c.extracted):
             return
+        c.queued = True  # the Unmatched queue is checked again after DAT imports anyway
         keep_in_place = not c.extracted and self.source_kind != "upload"
         existing = await session.scalar(
             select(UnmatchedFile).where(UnmatchedFile.path == str(c.path))
@@ -910,6 +937,8 @@ class Importer:
     async def _finish_sources(self, session: AsyncSession, sources: list[Source]) -> None:
         handled = {ImportResult.IMPORTED, ImportResult.PARTIAL, ImportResult.DUPLICATE}
         for source in sources:
+            if self.remember_unmatched:
+                await self._remember(session, source)
             common = {
                 "job_id": self.job_id,
                 "source": self.source_kind,
@@ -970,6 +999,32 @@ class Importer:
                 await asyncio.to_thread(self._apply_after, source.path)
 
         await session.commit()
+
+    async def _remember(self, session: AsyncSession, source: Source) -> None:
+        """Replace what is remembered about this file with what matched nothing this time."""
+        await session.execute(delete(SeenFile).where(SeenFile.path == str(source.path)))
+        common = {
+            "path": str(source.path),
+            "source_size": source.size,
+            "source_mtime_ns": source.mtime_ns,
+            "job_id": self.job_id,
+        }
+        for member, size, crc in source.skipped_members:
+            if crc is not None and not is_filler_crc(size, crc):
+                session.add(SeenFile(**common, member=member, size=size, crc32=crc))
+        for c in source.candidates:
+            h = c.hashes
+            if c.result != ImportResult.UNMATCHED or c.queued or h is None:
+                continue
+            if is_filler(h.size, h.full.sha1):
+                continue  # would match some tiny file somewhere, and never be imported
+            member = c.name.split("/", 1)[1] if c.extracted and "/" in c.name else None
+            for d in h.variants():
+                session.add(
+                    SeenFile(
+                        **common, member=member, size=d.size, crc32=d.crc32, md5=d.md5, sha1=d.sha1
+                    )
+                )
 
     def _apply_after(self, path: Path) -> None:
         if path in self.placed:

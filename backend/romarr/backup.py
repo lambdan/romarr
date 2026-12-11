@@ -25,7 +25,7 @@ from romarr.migrate import alembic_config
 from romarr.models import Base, Library
 
 FORMAT = 1
-SKIP_TABLES = {"jobs", "hash_cache", "file_ops"}
+SKIP_TABLES = {"jobs", "hash_cache", "file_ops", "seen_files"}
 PREFIX = "romarr-backup-"
 CHUNK = 5000
 
@@ -150,7 +150,8 @@ async def restore_backup(
     await asyncio.to_thread(_check_revision, info.revision)
     restored: dict[str, int] = {}
     names = ", ".join(t.name for t in tables())
-    await session.execute(text(f"TRUNCATE {names}, hash_cache, file_ops RESTART IDENTITY CASCADE"))
+    caches = "hash_cache, file_ops, seen_files"
+    await session.execute(text(f"TRUNCATE {names}, {caches} RESTART IDENTITY CASCADE"))
     zf = await asyncio.to_thread(zipfile.ZipFile, path)
     try:
         for table in tables():

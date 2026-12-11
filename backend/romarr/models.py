@@ -213,6 +213,28 @@ class HashCache(Base):
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SeenFile(Base):
+    """A file a bulk scan found that matched no game, kept so a DAT added later can find it
+    without scanning the folder again. One row per checksum variant: a headered file has
+    one for the whole file and one without the header; an archive member skipped by
+    pre-matching has only the CRC32 + size from the listing. `path` is the file on disk (the
+    archive, for members); rows are replaced whenever that file is scanned again."""
+
+    __tablename__ = "seen_files"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    path: Mapped[str] = mapped_column(Text, index=True)
+    source_size: Mapped[int | None] = mapped_column(BigInteger)
+    source_mtime_ns: Mapped[int | None] = mapped_column(BigInteger)
+    member: Mapped[str | None] = mapped_column(Text)  # inside an archive
+    size: Mapped[int | None] = mapped_column(BigInteger)
+    crc32: Mapped[str | None] = mapped_column(String(8), index=True)
+    md5: Mapped[str | None] = mapped_column(String(32), index=True)
+    sha1: Mapped[str | None] = mapped_column(String(40), index=True)
+    job_id: Mapped[int | None] = mapped_column(BigInteger)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class StoredFormat(StrEnum):
     RAW = "raw"
     TORRENTZIP = "torrentzip"

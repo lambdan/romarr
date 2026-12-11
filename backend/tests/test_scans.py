@@ -221,3 +221,54 @@ async def test_bulk_scan_report(client, lib, tmp_path):
     assert f"good/alpha.gba,{len(ALPHA)},useful,1,0,0,0" in lines
     assert any(line.startswith("broken.zip,") and ",unreadable," in line for line in lines)
     assert (await client.get("/api/import/bulk/999/report")).status_code == 404
+
+
+async def test_dat_added_after_bulk_scan_finds_earlier_files(client, lib, tmp_path):
+    from sqlalchemy import func, select
+
+    from romarr.db import get_sessionmaker
+    from romarr.models import SeenFile
+
+    gamma, delta, eps, zeta = blob("gamma"), blob("delta"), blob("eps"), blob("zeta")
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "gamma.gba").write_bytes(gamma)
+    with zipfile.ZipFile(old / "pack.zip", "w") as zf:
+        zf.writestr("delta.gba", delta)
+        zf.writestr("blank.bin", bytes(2048))  # filler: not worth remembering
+    (old / "eps.gba").write_bytes(eps)
+    (old / "zeta.gba").write_bytes(zeta)
+    (old / "empty.bin").write_bytes(b"")
+    job = await run_job(client, await client.post("/api/import/bulk", json={"path": str(old)}))
+    assert job["result"]["games"] == 0
+
+    async def seen() -> int:
+        async with get_sessionmaker()() as session:
+            return await session.scalar(select(func.count()).select_from(SeenFile))
+
+    assert await seen() == 4  # gamma, delta (CRC from the listing), eps, zeta
+
+    (old / "zeta.gba").unlink()  # gone
+    (old / "eps.gba").write_bytes(eps + b"!")  # changed since the scan
+    await add_dat(client, make_dat("Forgotten", {
+        "Gamma (USA)": [("Gamma (USA).gba", gamma)],
+        "Delta (USA)": [("Delta (USA).gba", delta)],
+        "Eps (USA)": [("Eps (USA).gba", eps)],
+        "Zeta (USA)": [("Zeta (USA).gba", zeta)],
+    }), )  # fmt: skip
+
+    found = await games(client, 2)
+    assert found["Gamma (USA)"]["owned"] and found["Delta (USA)"]["owned"]
+    assert not found["Eps (USA)"]["owned"] and not found["Zeta (USA)"]["owned"]
+    assert (old / "gamma.gba").exists() and (old / "pack.zip").exists()  # left in place
+    jobs = (await client.get("/api/jobs?kind=import.rematch_seen")).json()
+    assert jobs[0]["status"] == "succeeded"
+    assert jobs[0]["result"]["checked"] == 2 and jobs[0]["result"]["forgotten"] == 2
+    history = (await client.get("/api/import/history")).json()["items"]
+    assert {e["source"] for e in history if e["result"] == "imported"} == {"bulk_rematch"}
+    assert await seen() == 0  # imported, gone or changed: nothing left to remember
+
+    # Nothing to find: the check leaves no job behind.
+    await add_dat(client, make_dat("Other", {"Theta (USA)": [("Theta (USA).gba", blob("t"))]}))
+    assert len((await client.get("/api/jobs?kind=import.rematch_seen")).json()) == 1

@@ -14,7 +14,7 @@ from romarr.dats.parser import DatParseError, parse_dat
 from romarr.dats.storage import store_dat
 from romarr.jobs.queue import PRIORITY_USER, enqueue
 from romarr.jobs.registry import JobContext, job_kind
-from romarr.models import UnmatchedFile, UnmatchedStatus
+from romarr.models import Job, JobStatus, SeenFile, UnmatchedFile, UnmatchedStatus
 
 log = logging.getLogger(__name__)
 
@@ -85,3 +85,12 @@ async def _rematch_unmatched(ctx: JobContext) -> None:
         )
         if waiting:
             await enqueue(session, "unmatched.rematch", {}, PRIORITY_USER)
+        # Files earlier bulk scans couldn't match (one check queued at a time is enough).
+        seen = await session.scalar(select(exists().where(SeenFile.id.is_not(None))))
+        queued = await session.scalar(
+            select(
+                exists().where(Job.kind == "import.rematch_seen", Job.status == JobStatus.QUEUED)
+            )
+        )
+        if seen and not queued:
+            await enqueue(session, "import.rematch_seen", {}, PRIORITY_USER)
