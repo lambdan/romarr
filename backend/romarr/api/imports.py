@@ -5,12 +5,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from romarr.api.jobs import JobOut, job_out
 from romarr.api.romsets import Ref
+from romarr.bulk_report import source_rows, summarize, to_csv
 from romarr.config import get_config
 from romarr.dats.storage import uploads_dir
 from romarr.db import SessionDep
@@ -125,6 +126,35 @@ async def start_cleanup(job_id: int, body: CleanupCreate, session: SessionDep) -
         session, "import.bulk_cleanup", {"scan_job_id": job_id, "what": body.what}, PRIORITY_USER
     )
     return job_out(job)
+
+
+async def _finished_scan(session: SessionDep, job_id: int) -> Job:
+    scan = await session.get(Job, job_id)
+    if scan is None or scan.kind != "import.bulk_scan":
+        raise HTTPException(404, "Bulk scan not found")
+    if scan.status != JobStatus.SUCCEEDED:
+        raise HTTPException(409, "That bulk scan hasn't finished")
+    return scan
+
+
+@router.get("/bulk/{job_id}/report")
+async def bulk_report(job_id: int, session: SessionDep) -> dict:
+    """What the scan found: useful, already had, junk, unreadable; by folder and file type."""
+    scan = await _finished_scan(session, job_id)
+    return summarize(await source_rows(session, job_id), scan.payload["path"])
+
+
+@router.get("/bulk/{job_id}/report.csv")
+async def bulk_report_csv(job_id: int, session: SessionDep) -> Response:
+    """Every file in the scanned folder with its verdict."""
+    scan = await _finished_scan(session, job_id)
+    text = to_csv(await source_rows(session, job_id), scan.payload["path"])
+    name = f"bulk-scan-{job_id}.csv"
+    return Response(
+        text,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
 
 
 @router.get("/history")

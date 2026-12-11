@@ -188,3 +188,36 @@ async def test_zip_prematch_listing(tmp_path):
     members = list_members(buf)
     assert members[0].name == "x/a.gba" and members[0].size == len(ALPHA)
     assert members[0].crc32 == f"{zlib.crc32(ALPHA):08x}"
+
+
+async def test_bulk_scan_report(client, lib, tmp_path):
+    await add_dat(client, make_dat(GBA, {
+        "Alpha (USA)": [("Alpha (USA).gba", ALPHA)],
+        "Beta (USA)": [("Beta (USA).gba", BETA)],
+    }))  # fmt: skip
+    await upload(client, ("b.gba", BETA))
+    mess = tmp_path / "mess"
+    (mess / "good").mkdir(parents=True)
+    (mess / "pc backup" / "pics").mkdir(parents=True)
+    (mess / "good" / "alpha.gba").write_bytes(ALPHA)
+    (mess / "good" / "beta.gba").write_bytes(BETA)
+    (mess / "pc backup" / "pics" / "cat.jpg").write_bytes(blob("cat", 5000))
+    (mess / "pc backup" / "notes.txt").write_bytes(b"hello")
+    (mess / "broken.zip").write_bytes(b"PK\x03\x04 not really a zip")
+
+    job = await run_job(client, await client.post("/api/import/bulk", json={"path": str(mess)}))
+    r = await client.get(f"/api/import/bulk/{job['id']}/report")
+    assert r.status_code == 200, r.text
+    rep = r.json()
+    assert {k: v["files"] for k, v in rep["totals"].items()} == {
+        "useful": 1, "have": 1, "junk": 2, "unreadable": 1,
+    }  # fmt: skip
+    assert rep["folders"][0]["folder"] == "pc backup/pics"  # most junk first
+    assert rep["junk_types"][0] == {"ext": ".jpg", "files": 1, "bytes": 5000}
+
+    r = await client.get(f"/api/import/bulk/{job['id']}/report.csv")
+    lines = r.text.splitlines()
+    assert lines[0].startswith("path,size,verdict")
+    assert f"good/alpha.gba,{len(ALPHA)},useful,1,0,0,0" in lines
+    assert any(line.startswith("broken.zip,") and ",unreadable," in line for line in lines)
+    assert (await client.get("/api/import/bulk/999/report")).status_code == 404
