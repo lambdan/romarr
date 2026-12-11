@@ -7,12 +7,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import exists, select
+from sqlalchemy import and_, delete, exists, or_, select
 
 from romarr.files.ops import purge_recycle_bin
 from romarr.importing.pipeline import After, Importer, unmatched_dir, walk_files
 from romarr.jobs.registry import JobContext, job_kind
-from romarr.models import ImportEvent, Library, UnmatchedFile, UnmatchedStatus
+from romarr.models import (
+    ImportEvent,
+    Library,
+    Rom,
+    RomStatus,
+    SeenFile,
+    UnmatchedFile,
+    UnmatchedStatus,
+)
 from romarr.settings import ImportFolder, load_settings
 
 log = logging.getLogger(__name__)
@@ -147,6 +155,65 @@ async def rematch_unmatched(ctx: JobContext) -> dict[str, Any]:
             totals[k] = totals.get(k, 0) + v
     await ctx.progress(1.0, f"{totals.get('games', 0)} unmatched files now match a game")
     return totals
+
+
+@job_kind("import.rematch_seen", "Check earlier bulk scans again", user_startable=True)
+async def rematch_seen(ctx: JobContext) -> dict[str, Any]:
+    """Run after a DAT import: files earlier bulk scans found but couldn't match may match a
+    new romset now. Only those files are read again, and only if unchanged since the scan;
+    they are left in place, like in a bulk scan."""
+    async with ctx.session() as session:
+        await ctx.progress(0.0, "Looking for files from earlier bulk scans")
+        # Three plain joins rather than one with OR: each can use the indexes.
+        conditions = (
+            Rom.sha1 == SeenFile.sha1,
+            Rom.md5 == SeenFile.md5,
+            and_(Rom.crc32 == SeenFile.crc32, or_(Rom.size == SeenFile.size, Rom.size.is_(None))),
+        )
+        found: dict[str, tuple[int | None, int | None]] = {}
+        for on in conditions:
+            rows = await session.execute(
+                select(SeenFile.path, SeenFile.source_size, SeenFile.source_mtime_ns)
+                .distinct()
+                .join(Rom, on)
+                .where(Rom.status != RomStatus.NODUMP)
+            )
+            for path, size, mtime in rows:
+                found[path] = (size, mtime)
+
+        files: list[Path] = []
+        stale: list[str] = []
+        for path, (size, mtime) in sorted(found.items()):
+            try:
+                st = await asyncio.to_thread(Path(path).stat)
+            except OSError:
+                stale.append(path)
+                continue
+            if (st.st_size, st.st_mtime_ns) != (size, mtime):
+                stale.append(path)  # changed since: a bulk scan will look at it again
+            else:
+                files.append(Path(path))
+        if stale:
+            await session.execute(delete(SeenFile).where(SeenFile.path.in_(stale)))
+            await session.commit()
+
+    if not files:
+        return {"quiet": True}
+    importer = Importer(
+        ctx.sessionmaker,
+        source_kind="bulk_rematch",
+        after=After.LEAVE,
+        job_id=ctx.job_id,
+        progress=ctx.progress,
+        prematch=True,
+        queue_unmatched="none",
+        remember_unmatched=True,
+    )
+    summary = await importer.run(files)
+    await ctx.progress(
+        1.0, f"{len(summary.games)} games from {len(files)} files found by earlier bulk scans"
+    )
+    return {**summary.as_dict(), "checked": len(files), "forgotten": len(stale)}
 
 
 @job_kind(
