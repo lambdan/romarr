@@ -4,8 +4,8 @@ import asyncio
 import shutil
 from typing import Any
 
-# Tool name -> executable names to look for, in order. Running them without arguments
-# prints a version banner. Debian's 7zip package installs 7-Zip as `7z`; upstream uses `7zz`.
+# Tool name -> executable names to look for, in order. Debian's 7zip package installs 7-Zip
+# as `7z`; upstream uses `7zz`.
 TOOLS: dict[str, list[str]] = {
     "chdman": ["chdman"],
     "7-Zip": ["7zz", "7z"],
@@ -14,8 +14,14 @@ TOOLS: dict[str, list[str]] = {
     "dolphin-tool": ["dolphin-tool", "/usr/games/dolphin-tool"],
 }
 
-# Not in the default image: missing them is normal, not a problem to warn about.
+# Missing them is normal outside the image (local runs), not a problem to warn about.
 OPTIONAL = {"dolphin-tool"}
+
+# What prints the version. Without one, a tool is run with no arguments (chdman and 7-Zip
+# print a banner). xdelta3 needs -V: with no arguments it encodes stdin and prints a binary
+# patch header. dolphin-tool has no version option: its Debian package's version is shown.
+VERSION_ARGS: dict[str, list[str]] = {"xdelta3": ["-V"]}
+PACKAGES = {"dolphin-tool": "dolphin-emu"}
 
 
 def find_executable(name: str) -> str | None:
@@ -24,8 +30,28 @@ def find_executable(name: str) -> str | None:
 
 
 async def detect_tool(name: str, args: list[str] | None = None) -> dict[str, Any]:
-    info = await _detect(name, args or [])
+    info = await _detect(name, args if args is not None else VERSION_ARGS.get(name, []))
+    if info["available"] and name in PACKAGES:
+        version = await _package_version(PACKAGES[name])
+        info["version"] = f"{PACKAGES[name]} {version}" if version else None
     return {**info, "optional": name in OPTIONAL}
+
+
+async def _package_version(package: str) -> str | None:
+    """The installed version of a Debian package, if dpkg knows it."""
+    dpkg = shutil.which("dpkg-query")
+    if dpkg is None:
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        dpkg, "-W", "-f=${Version}", package,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )  # fmt: skip
+    output, _ = await proc.communicate()
+    if proc.returncode != 0:
+        return None
+    return output.decode(errors="replace").strip() or None
 
 
 async def _detect(name: str, args: list[str]) -> dict[str, Any]:
@@ -34,7 +60,11 @@ async def _detect(name: str, args: list[str]) -> dict[str, Any]:
         return {"name": name, "available": False, "path": None, "version": None}
     try:
         proc = await asyncio.create_subprocess_exec(
-            path, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+            path,
+            *args,
+            stdin=asyncio.subprocess.DEVNULL,  # never let a tool read the server's stdin
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
         )
     except OSError:
         return {"name": name, "available": False, "path": path, "version": None}
@@ -44,8 +74,10 @@ async def _detect(name: str, args: list[str]) -> dict[str, Any]:
         proc.kill()
         await proc.wait()
         return {"name": name, "available": False, "path": path, "version": None}
-    lines = [line.strip() for line in output.decode(errors="replace").splitlines() if line.strip()]
-    return {"name": name, "available": True, "path": path, "version": lines[0] if lines else None}
+    text = output.decode(errors="replace")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    version = lines[0] if lines and "\ufffd" not in lines[0] else None  # no binary junk
+    return {"name": name, "available": True, "path": path, "version": version}
 
 
 async def detect_tools() -> list[dict[str, Any]]:
