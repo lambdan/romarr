@@ -669,6 +669,14 @@ class Importer:
                     files.append((rom, path, await asyncio.to_thread(hash_file, path)))
                     break
 
+        if fmt == StoredFormat.CHD and not all(c.from_chd for c in new.values()):
+            sheet = next(((r, p) for r, p, _h in files if is_sheet(r.name)), None)
+            if sheet is not None:
+                data = await asyncio.to_thread(sheet[1].read_bytes)
+                if not chd.sheet_has_tracks(sheet[0].name, data):
+                    log.warning("%s: its %s lists no tracks, storing it zipped", game.name,
+                                sheet[0].name)  # fmt: skip
+                    fmt = StoredFormat.TORRENTZIP
         if fmt == StoredFormat.RAW:
             multi = len(required_roms(game.roms)) > 1 or bool(stored)
             await self._place_raw(session, game, romset, new, folder=multi, fresh=fresh)

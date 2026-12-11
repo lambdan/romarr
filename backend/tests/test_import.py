@@ -345,3 +345,12 @@ async def test_good_dump_replaces_file_left_by_a_dat_update(client, lib):
         assert z.read("Alpha (USA).gba") == BETA
     recycled = [p for p in (lib / RECYCLE_DIR_NAME).rglob("*") if p.is_file()]
     assert len(recycled) == 1  # the old dump, in the recycle bin
+
+
+def test_sheet_has_tracks():
+    from romarr.files.chd import sheet_has_tracks
+
+    assert sheet_has_tracks("a.cue", b'FILE "a.bin" BINARY\r\n  TRACK 01 MODE2/2352\r\n')
+    assert not sheet_has_tracks("a.cue", b"cue")
+    assert sheet_has_tracks("a.gdi", b"3\n1 0 4 2352 track01.bin 0\n")
+    assert not sheet_has_tracks("a.gdi", b"0\n")
