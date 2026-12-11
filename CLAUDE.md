@@ -100,6 +100,7 @@ Private repo to start. Maybe public later.
 - Safe file operations: write to a temp folder on the same volume, verify the result (including decompressing zip/CHD), then rename into place atomically. Never delete a source before its copy is verified. File operations are journaled in the DB, so an interrupted operation is resumed or rolled back on start.
 - Deletes go to a recycle bin (per volume, emptied after N days), like Sonarr.
 - Check free space before imports, repacks and exports.
+- Moving a romset to another library (romset page, like Sonarr's root folder change with "Move files"): `library.move_romset`. With move, each file goes to the same relative path in the new library via `place(link_from=...)`: hardlinked to an identical file already there, else linked (same filesystem) or copied and checked against its SHA-1, then the original is deleted. Holds the import lock. The romset switches library only after every file moved, so a failed move is finished by running it again (files already there are skipped). Without move, rows are repointed and a library scan of the romset checks them. Refused when another romset in the target library uses the same folder name. Library scans only look at a romset's files in its own library, so a half-done move is never forgotten.
 - Library scan adopts files placed in romset folders by hand (identify by checksum, rename, track), like Sonarr's library import.
 
 ## Import & matching

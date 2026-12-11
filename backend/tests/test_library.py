@@ -272,3 +272,57 @@ async def test_library_scan_recycles_placeholder_partial_games(client, lib, monk
     found = await games(client)
     assert not found["Eta (Europe)"]["partial"] and found["Alpha (USA)"]["owned"]
     assert not (lib / GBA / "Eta (Europe)").exists()
+
+
+async def test_move_romset_to_another_library(client, lib, tmp_path):
+    isos = tmp_path / "isos"
+    isos.mkdir()
+    r = await client.post("/api/libraries", json={"name": "Discs", "path": str(isos)})
+    assert r.status_code == 201, r.text
+    beta = blob("lib-beta")
+    await add_dat(client, make_dat(GBA, {
+        "Alpha (USA)": [("Alpha (USA).gba", ALPHA)], "Beta (USA)": [("Beta (USA).gba", beta)],
+    }))  # fmt: skip
+    await add_dat(client, make_dat("Favourites", {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}), 2)
+    await upload(client, ("a.gba", ALPHA), ("b.gba", beta))
+
+    plan = (await client.get("/api/romsets/1/library?library_id=2")).json()
+    assert plan["files"] == 2 and plan["problem"] is None
+    assert plan["target"] == str(isos / GBA)
+    r = await client.post("/api/romsets/1/library", json={"library_id": 2})
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded" and job["result"]["moved"] == 2, job
+
+    assert not (lib / GBA).exists()
+    moved = isos / GBA / "Alpha (USA).zip"
+    # Already in the new library for another romset: hardlinked, not copied again.
+    assert moved.stat().st_ino == (isos / "Favourites" / "Alpha (USA).zip").stat().st_ino
+    assert (isos / GBA / "Beta (USA).zip").exists()
+    assert (await client.get("/api/romsets/1")).json()["library"]["id"] == 2
+    assert all(g["owned"] for g in (await games(client)).values())
+    assert (await client.get("/api/romsets/1/library?library_id=2")).json()["problem"]
+
+    # Moved back by hand: just point the romset there, a library scan checks the files.
+    shutil.move(isos / GBA, lib / GBA)
+    r = await client.post("/api/romsets/1/library", json={"library_id": 1, "move_files": False})
+    await run_queued_jobs()
+    assert (await client.get(f"/api/jobs/{r.json()['id']}")).json()["status"] == "succeeded"
+    assert (await client.get("/api/romsets/1")).json()["library"]["id"] == 1
+    assert all(g["owned"] for g in (await games(client)).values())
+    assert not list(lib.glob(".romarr-recycle/*/*/*"))  # nothing was forgotten or recycled
+
+
+async def test_move_romset_refuses_a_folder_name_in_use(client, lib, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    await client.post("/api/libraries", json={"name": "Other", "path": str(other)})
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    r = await client.post(
+        "/api/romsets", json={"name": GBA, "library_id": 2, "system_name": "Game Boy Advance"}
+    )
+    assert r.status_code == 201, r.text
+    r = await client.post("/api/romsets/1/library", json={"library_id": 2})
+    assert r.status_code == 400 and "already uses the folder" in r.json()["detail"]
+    r = await client.post("/api/romsets/1/library", json={"library_id": 1})
+    assert r.status_code == 400 and "already in" in r.json()["detail"]
