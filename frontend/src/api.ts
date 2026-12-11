@@ -142,7 +142,7 @@ export interface Romset {
   counts: RomsetCounts
 }
 
-export type StorageFormat = 'auto' | 'torrentzip' | 'raw' | 'chd'
+export type StorageFormat = 'auto' | 'torrentzip' | 'raw' | 'chd' | 'rvz'
 
 export type GameFilter = 'all' | 'owned' | 'missing' | 'unwanted' | 'removed' | 'bios'
 
@@ -198,7 +198,7 @@ export interface GameDetail {
 export interface StoredFileEntry {
   id: number
   path: string
-  format: 'raw' | 'torrentzip' | 'chd'
+  format: 'raw' | 'torrentzip' | 'chd' | 'rvz'
   size: number
   sha1: string
   hardlinked: boolean

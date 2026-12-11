@@ -85,12 +85,20 @@ class ChdTrackSource:
 
 
 @dataclass(frozen=True)
+class RvzSource:
+    """The .iso inside an RVZ; written by converting it with dolphin-tool."""
+
+    rvz: Path
+    sha1: str | None
+
+
+@dataclass(frozen=True)
 class ArchiveSource:
     fmt: Literal["zip", "7z"]
     members: tuple[tuple[str, "Source"], ...]
 
 
-Source = FileSource | ZipMemberSource | TextSource | ChdTrackSource | ArchiveSource
+Source = FileSource | ZipMemberSource | TextSource | ChdTrackSource | RvzSource | ArchiveSource
 
 
 @dataclass
@@ -185,6 +193,8 @@ def _rom_sources(
                 elif s.format == StoredFormat.TORRENTZIP:
                     member = _zip_member(rom.name)
                     out[rom.id] = (size, ZipMemberSource(path, member, entry.get("sha1")))
+                elif s.format == StoredFormat.RVZ:
+                    out[rom.id] = (size, RvzSource(path, entry.get("sha1")))
                 else:
                     out[rom.id] = (size, ChdTrackSource(path, entry.get("sha1")))
                 break
@@ -212,7 +222,8 @@ def _unit_for(game: Game, stored: list[StoredFile], root: Path, options: ExportO
     if options.preset == "pocket":
         fmt = "raw"  # Pocket cores read uncompressed ROMs only
     roms = required_roms(game.roms)
-    has_chd = any(s.format == StoredFormat.CHD for s in stored)
+    # Compressed disc images stay as they are inside zip/7z: archiving them gains nothing.
+    has_chd = any(s.format in (StoredFormat.CHD, StoredFormat.RVZ) for s in stored)
 
     if fmt == "as_stored" or (fmt in ("zip", "7z") and has_chd):
         files = []
@@ -295,14 +306,15 @@ async def build_plan(
             continue
         if download:
             # A download can't build archives or extract CHDs on the fly: keep those as stored.
-            if any(isinstance(src, (ArchiveSource, ChdTrackSource)) for _n, _s, src in unit.files):
+            on_the_fly = (ArchiveSource, ChdTrackSource, RvzSource)
+            if any(isinstance(src, on_the_fly) for _n, _s, src in unit.files):
                 fallback = options.model_copy(update={"format": "as_stored"})
                 unit = _unit_for(game, stored[game.id], root, fallback, plan.warnings)
                 if unit is None:
                     continue
                 if "Some games are kept as stored" not in " ".join(plan.warnings):
                     plan.warnings.append(
-                        "Some games are kept as stored (CHD/zip): use Export to folder to "
+                        "Some games are kept as stored (CHD/RVZ/zip): use Export to folder to "
                         "convert them"
                     )
         units.append((systems.get(game.system_id, "Unknown"), unit))

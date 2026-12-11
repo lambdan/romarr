@@ -7,7 +7,7 @@ async def test_status(client):
     body = response.json()
     assert body["version"] == __version__
     assert body["database_ok"] is True
-    assert {t["name"] for t in body["tools"]} == {"chdman", "7-Zip", "xdelta3"}
+    assert {t["name"] for t in body["tools"]} == {"chdman", "7-Zip", "xdelta3", "dolphin-tool"}
 
 
 async def test_unknown_api_path_is_404(client):

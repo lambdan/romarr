@@ -23,11 +23,12 @@ from romarr.exports.plan import (
     ExportOptions,
     FileSource,
     Plan,
+    RvzSource,
     Source,
     TextSource,
     ZipMemberSource,
 )
-from romarr.files import chd
+from romarr.files import chd, rvz
 from romarr.files.hashing import CHUNK, sha1_file
 from romarr.files.torrentzip import ZipMember, write_torrentzip
 from romarr.tools import find_executable
@@ -145,6 +146,8 @@ class FolderWriter:
             await asyncio.to_thread(out.write_bytes, src.data)
         elif isinstance(src, ChdTrackSource):
             await self._chd_track(src, out)
+        elif isinstance(src, RvzSource):
+            await self._rvz(src, out)
         elif isinstance(src, ArchiveSource):
             await self._archive(src, out)
         return False
@@ -177,6 +180,18 @@ class FolderWriter:
         if src.sha1 not in files:
             raise ExportError(f"A track of {src.chd.name} doesn't match after extracting")
         await asyncio.to_thread(shutil.copyfile, files[src.sha1], out)
+
+    async def _rvz(self, src: RvzSource, out: Path) -> None:
+        folder = self.staging / f"rvz-{uuid.uuid4().hex}"
+        try:
+            iso = await rvz.extract(src.rvz, folder)
+            if src.sha1 and await asyncio.to_thread(sha1_file, iso) != src.sha1:
+                raise ExportError(f"{src.rvz.name} doesn't match after converting")
+            await asyncio.to_thread(os.replace, iso, out)
+        except rvz.RvzError as exc:
+            raise ExportError(str(exc)) from exc
+        finally:
+            await asyncio.to_thread(shutil.rmtree, folder, True)
 
     async def _archive(self, src: ArchiveSource, out: Path) -> None:
         folder = self.staging / f"build-{uuid.uuid4().hex}"

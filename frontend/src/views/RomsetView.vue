@@ -117,9 +117,10 @@ async function setWanted(wanted: boolean, scope: 'selected' | 'matching') {
 }
 
 const formats: { value: StorageFormat; label: string }[] = [
-  { value: 'auto', label: 'Automatic (TorrentZip for carts, CHD for CDs)' },
+  { value: 'auto', label: 'Automatic (TorrentZip for carts, CHD for CDs, RVZ for GameCube/Wii)' },
   { value: 'torrentzip', label: 'TorrentZip' },
   { value: 'chd', label: 'CHD (disc images)' },
+  { value: 'rvz', label: 'RVZ (GameCube/Wii, needs dolphin-tool)' },
   { value: 'raw', label: 'Uncompressed' },
 ]
 

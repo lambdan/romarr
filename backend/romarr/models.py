@@ -110,7 +110,7 @@ class Romset(Base):
     system_id: Mapped[int] = mapped_column(ForeignKey("systems.id"))
     library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id"))
     folder_name: Mapped[str] = mapped_column(Text)
-    # How games are stored on disk: auto, torrentzip, raw or chd (see romarr.importing.formats).
+    # How games are stored: auto, torrentzip, raw, chd or rvz (see romarr.importing.formats).
     storage_format: Mapped[str] = mapped_column(
         String(20), default="auto", server_default=text("'auto'")
     )
@@ -217,6 +217,7 @@ class StoredFormat(StrEnum):
     RAW = "raw"
     TORRENTZIP = "torrentzip"
     CHD = "chd"
+    RVZ = "rvz"
 
 
 class StoredFile(Base):
