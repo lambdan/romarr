@@ -26,3 +26,13 @@ async def test_detect_tool_finds_fallback_executable(monkeypatch):
 
     monkeypatch.setitem(tools.TOOLS, "gone", ["definitely-missing-binary"])
     assert (await tools.detect_tool("gone"))["available"] is False
+
+
+async def test_binary_output_is_not_shown_as_a_version(monkeypatch):
+    # xdelta3 without -V encodes stdin and prints a binary patch header.
+    from romarr import tools
+
+    monkeypatch.setitem(tools.TOOLS, "fake", ["sh"])
+    found = await tools.detect_tool("fake", ["-c", r"printf '\326\303\304\000 -/\n'"])
+    assert found["available"] and found["version"] is None
+    assert tools.VERSION_ARGS["xdelta3"] == ["-V"]
