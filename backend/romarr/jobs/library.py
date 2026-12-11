@@ -13,7 +13,7 @@ from sqlalchemy import func, or_, select
 
 from romarr.files import chd
 from romarr.files.hashing import sha1_file
-from romarr.files.ops import _remove_empty_parents, place, recycle
+from romarr.files.ops import _remove_empty_parents, file_id, place, recycle
 from romarr.importing.layout import (
     ApplyResult,
     apply_moves,
@@ -149,7 +149,7 @@ async def move_romset(ctx: JobContext) -> dict[str, Any]:
                     st.library_id = target.id
                     try:
                         info = await asyncio.to_thread((target_root / st.path).stat)
-                        st.device, st.inode = info.st_dev, info.st_ino
+                        st.device, st.inode = file_id(info)
                     except OSError:
                         pass  # the library scan forgets it, unless the whole folder is missing
                 romset.library_id = target.id

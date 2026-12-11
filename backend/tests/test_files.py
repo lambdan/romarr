@@ -102,3 +102,13 @@ def test_recycle_and_purge(tmp_path):
     assert purge_recycle_bin(tmp_path, 7) == 1
     assert purge_recycle_bin(tmp_path, 0 + 7) == 0
     assert moved.exists()
+
+
+def test_int64_wraps_unsigned_inode_numbers():
+    from romarr.files.ops import int64
+
+    assert int64(5) == 5
+    assert int64(2**63 - 1) == 2**63 - 1
+    assert int64(2**63) == -(2**63)
+    assert int64(10909034426237682772) == 10909034426237682772 - 2**64  # seen on mergerfs
+    assert int64(2**64 - 1) == -1

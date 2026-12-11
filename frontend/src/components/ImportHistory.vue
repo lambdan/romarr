@@ -54,7 +54,7 @@ defineExpose({ load })
         <thead>
           <tr>
             <th scope="col">When</th>
-            <th scope="col">File</th>
+            <th scope="col" style="min-width: 18rem">File</th>
             <th scope="col" class="text-end">Size</th>
             <th scope="col">Result</th>
             <th scope="col">Game</th>

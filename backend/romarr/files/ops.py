@@ -86,14 +86,27 @@ def purge_recycle_bin(root: Path, days: int) -> int:
     return removed
 
 
+def int64(value: int) -> int:
+    """An unsigned 64-bit number (a device or inode number) as the signed BIGINT Postgres
+    stores. mergerfs, ZFS and some network filesystems hand out inode numbers above 2^63;
+    wrapping keeps them distinct, which is all they're used for (spotting hardlinks)."""
+    return value - 2**64 if value >= 2**63 else value
+
+
+def file_id(st: os.stat_result) -> tuple[int, int]:
+    """(device, inode) as stored in StoredFile."""
+    return int64(st.st_dev), int64(st.st_ino)
+
+
 def _record(library: Library, rel: str, final: Path, data: dict[str, Any]) -> StoredFile:
     st = final.stat()
+    device, inode = file_id(st)
     return StoredFile(
         library_id=library.id,
         path=rel,
         size=st.st_size,
-        device=st.st_dev,
-        inode=st.st_ino,
+        device=device,
+        inode=inode,
         verified_at=datetime.now(UTC),  # callers verify before placing
         **data,
     )
