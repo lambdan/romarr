@@ -54,6 +54,17 @@ jobs:
     permissions:
       contents: read
       packages: write
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: romarr
+          POSTGRES_PASSWORD: romarr
+          POSTGRES_DB: romarr
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U romarr"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-qemu-action@v3
@@ -74,3 +85,15 @@ jobs:
             ghcr.io/lambdan/romarr:sha-${{ github.sha }}
           # arm64 is built under emulation and is slow, so pull requests only build amd64.
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          # Pull requests load the image to run the tests in it (below).
+          load: ${{ github.event_name == 'pull_request' }}
+      # The tests again, inside the image that ships: its tools (dolphin-tool for RVZ, which
+      # Ubuntu doesn't package) and its Python.
+      - if: github.event_name == 'pull_request'
+        working-directory: backend
+        run: >-
+          docker run --rm --network host -v "$PWD":/src:ro -w /tmp -e PYTHONPATH=/src
+          -e ROMARR_DATABASE_URL=postgresql+asyncpg://romarr:romarr@localhost:5432/romarr_test
+          --entrypoint sh ghcr.io/lambdan/romarr:latest -c
+          "pip install -q pytest pytest-asyncio httpx && cp -r /src/tests /src/pyproject.toml /tmp/
+          && python -m pytest -q -rs tests/"
