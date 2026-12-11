@@ -65,6 +65,7 @@ onMounted(load)
                 <th scope="row" class="font-monospace fw-medium">{{ tool.name }}</th>
                 <td>
                   <span v-if="tool.available" class="text-success-emphasis">Found</span>
+                  <span v-else-if="tool.optional" class="text-body-secondary">Not installed (optional)</span>
                   <span v-else class="text-warning">Not found</span>
                 </td>
                 <td class="text-body-secondary">{{ tool.version ?? '—' }}</td>
