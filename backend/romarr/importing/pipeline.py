@@ -218,13 +218,15 @@ def _filler_sha1s(size: int) -> frozenset[str]:
     return frozenset(hashlib.sha1(bytes([b]) * size).hexdigest() for b in (0x00, 0xFF))
 
 
-def _is_filler(c: "Candidate") -> bool:
-    h = c.hashes
-    if h is None:
-        return False
-    if h.size < MIN_PARTIAL_START:
+def is_filler(size: int, sha1: str | None) -> bool:
+    """A placeholder (under 64 bytes) or blank filler (only 00 or FF bytes, up to 1 MiB)."""
+    if size < MIN_PARTIAL_START:
         return True
-    return h.size <= MAX_FILLER_CHECK and h.full.sha1 in _filler_sha1s(h.size)
+    return size <= MAX_FILLER_CHECK and sha1 in _filler_sha1s(size)
+
+
+def _is_filler(c: "Candidate") -> bool:
+    return c.hashes is not None and is_filler(c.hashes.size, c.hashes.full.sha1)
 
 
 def _not_enough_to_start(game: Game, new: dict[int, "Candidate"]) -> bool:

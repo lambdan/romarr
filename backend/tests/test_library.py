@@ -249,3 +249,26 @@ async def test_scheduled_check_verifies_a_batch_of_due_files(client, lib, monkey
     await scheduled_run()  # nothing due: nothing read
     jobs = (await client.get("/api/jobs")).json()
     assert not [j for j in jobs if j["kind"] == "library.verify"]  # healthy checks stay quiet
+
+
+async def test_library_scan_recycles_placeholder_partial_games(client, lib, monkeypatch):
+    # Imports before the placeholder rule started partial games from `.keep` files.
+    from romarr.importing import pipeline
+
+    big = blob("big", 4096)
+    files = [("Eta\\ca-bundle.pem", b"\n"), ("Eta\\code.bin", big)]
+    await add_dat(
+        client, make_dat(GBA, {"Eta (Europe)": files, "Alpha (USA)": [("Alpha.gba", ALPHA)]})
+    )
+    monkeypatch.setattr(pipeline, "_not_enough_to_start", lambda game, new: False)
+    await upload(client, ("keep.txt", b"\n"), ("a.gba", ALPHA))
+    assert (await games(client))["Eta (Europe)"]["partial"]
+    monkeypatch.undo()
+
+    r = await client.post("/api/romsets/1/scan")
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded" and job["result"]["cleared"] == 1, job
+    found = await games(client)
+    assert not found["Eta (Europe)"]["partial"] and found["Alpha (USA)"]["owned"]
+    assert not (lib / GBA / "Eta (Europe)").exists()

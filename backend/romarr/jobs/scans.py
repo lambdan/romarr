@@ -10,8 +10,10 @@ from typing import Any
 from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from romarr.files.ops import recycle
+from romarr.importing.formats import is_sheet
 from romarr.importing.matching import refresh_owned
-from romarr.importing.pipeline import After, Importer, walk_files
+from romarr.importing.pipeline import After, Importer, is_filler, walk_files
 from romarr.jobs.registry import JobContext, job_kind
 from romarr.models import (
     Game,
@@ -22,6 +24,7 @@ from romarr.models import (
     Library,
     Romset,
     StoredFile,
+    StoredFormat,
     UnmatchedFile,
 )
 from romarr.stats import bump
@@ -147,6 +150,35 @@ async def bulk_cleanup(ctx: JobContext) -> dict[str, Any]:
     return {"files": files, "bytes": size}
 
 
+async def _filler_partials(session: AsyncSession, stored: list[StoredFile]) -> list[StoredFile]:
+    """Files of partial games that hold nothing but placeholders or blank filler. Imports
+    before this rule started games from a `.keep` or an all-zero file; undo that."""
+    by_game: dict[int, list[StoredFile]] = {}
+    for s in stored:
+        by_game.setdefault(s.game_id, []).append(s)
+    candidates = [
+        gid
+        for gid, files in by_game.items()
+        if all(
+            s.format == StoredFormat.RAW
+            and is_filler(s.size, s.sha1)
+            and not any(is_sheet(e.get("name", "")) for e in s.contents or [])
+            for s in files
+        )
+    ]
+    if not candidates:
+        return []
+    partial = set(
+        await session.scalars(select(Game.id).where(Game.id.in_(candidates), ~Game.owned))
+    )
+    return [s for gid in partial for s in by_game[gid]]
+
+
+def _recycle_quietly(root: Path, path: Path) -> None:
+    if path.exists():
+        recycle(root, path)
+
+
 def _untracked(folder: Path, tracked: set[Path]) -> list[Path]:
     if not folder.is_dir():
         return []
@@ -185,7 +217,7 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
             stmt = stmt.where(Romset.library_id == lid)
         romsets = list(await session.scalars(stmt))
 
-    missing = adopted = unmatched = 0
+    missing = adopted = unmatched = cleared = 0
     unreachable: list[str] = []
     for i, romset in enumerate(romsets):
         await ctx.progress(i / max(len(romsets), 1), f"Scanning {romset.name}")
@@ -221,6 +253,17 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
                 await refresh_owned(session, {s.game_id for s in gone})
             await session.commit()
             missing += len(gone)
+            junk = await _filler_partials(session, [s for s in stored if s not in gone])
+            for s in junk:
+                await asyncio.to_thread(_recycle_quietly, root, root / s.path)
+                await session.delete(s)
+            if junk:
+                await session.flush()
+                await refresh_owned(session, {s.game_id for s in junk})
+                log.info("%s: forgot %d placeholder files of partial games", romset.name,
+                         len(junk))  # fmt: skip
+            await session.commit()
+            cleared += len(junk)
             # Files of other romsets can live in this folder too (shared folder names are
             # not allowed, but be safe): anything tracked in the library counts.
             tracked = {
@@ -261,12 +304,14 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
             f"Romset folder missing for {', '.join(unreachable)}: is the volume mounted and "
             "the library path right? Nothing was forgotten."
         )
-    if not (missing or adopted or unmatched or stale) and not ctx.payload:
+    if not (missing or adopted or unmatched or stale or cleared) and not ctx.payload:
         return {"quiet": True}  # scheduled scan, nothing changed
     parts = [f"{adopted} files adopted"]
     if missing:
         parts.append(f"{missing} missing files forgotten")
     if unmatched:
         parts.append(f"{unmatched} files match nothing")
+    if cleared:
+        parts.append(f"{cleared} placeholder files of partial games recycled")
     await ctx.progress(1.0, ", ".join(parts))
-    return {"adopted": adopted, "missing": missing, "unmatched": unmatched}
+    return {"adopted": adopted, "missing": missing, "unmatched": unmatched, "cleared": cleared}

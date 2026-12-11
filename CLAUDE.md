@@ -119,7 +119,7 @@ Private repo to start. Maybe public later.
 
 - From real use:
     - DAT file names may contain folders (Wii U and other digital sets: `Title [ID]\\content\\app\\x.pem`, often the same name in several folders). Raw multi-file games keep those folders inside `<romset>/<Game>/` (`naming.rom_path`), and exports keep them too; only single-file games use the bare file name.
-    - Placeholders and blank filler never start a partial game: files under 64 bytes (`.keep`, empty files) and files up to 1 MiB of only 00 or FF bytes matched tiny files of Wii U and Xbox 360 dumps (`ca-bundle.pem`, `DMI.bin`) in real use. Cue/gdi sheets always count, and the filler is still imported once a real file of the game comes along.
+    - Placeholders and blank filler never start a partial game: files under 64 bytes (`.keep`, empty files) and files up to 1 MiB of only 00 or FF bytes matched tiny files of Wii U and Xbox 360 dumps (`ca-bundle.pem`, `DMI.bin`) in real use. Cue/gdi sheets always count, and the filler is still imported once a real file of the game comes along. Library scans recycle partial games made only of such files (left by imports before this rule).
 
 - Hash CRC32, MD5, SHA-1 and SHA-256 in one read pass. Cache checksums by (path, size, mtime) so rescans don't hash everything again.
 - Match on SHA-1, then MD5, then CRC32 + size (some DATs only have CRC).
