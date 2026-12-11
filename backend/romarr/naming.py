@@ -53,3 +53,17 @@ def unique_name(name: str, taken: set[str]) -> str:
     while f"{name} ({n})".casefold() in folded:
         n += 1
     return f"{name} ({n})"
+
+
+def rom_path(rom_name: str) -> str:
+    """A DAT file name as a relative path, keeping its folders (`content\\app\\a.bin` ->
+    `content/app/a.bin`). Wii U and other digital sets list files in subfolders, often with
+    the same name in several of them, so flattening them would make files collide."""
+    parts = rom_name.replace("\\", "/").split("/")
+    kept = [sanitize_filename(p) for p in parts if p.strip() not in ("", ".", "..")]
+    return "/".join(kept) or sanitize_filename(rom_name)
+
+
+def rom_basename(rom_name: str) -> str:
+    """Just the file name of a DAT file name, without its folders."""
+    return rom_path(rom_name).split("/")[-1]

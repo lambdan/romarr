@@ -22,7 +22,7 @@ from romarr.game_collections import apply_1g1r, collection_game_ids
 from romarr.importing.formats import is_sheet
 from romarr.importing.matching import entry_matches_rom, required_roms
 from romarr.models import Collection, Game, Rom, Romset, StoredFile, StoredFormat, System
-from romarr.naming import sanitize_filename, unique_name
+from romarr.naming import rom_path, sanitize_filename, unique_name
 from romarr.nointro import goodset_name, parse_name, without_disc
 
 
@@ -201,13 +201,7 @@ def _rom_sources(
     return out
 
 
-def _zip_member(rom_name: str) -> str:
-    parts = PurePosixPath(rom_name.replace("\\", "/")).parts
-    return "/".join(sanitize_filename(p) for p in parts if p not in ("", ".", ".."))
-
-
-def _flat(rom_name: str) -> str:
-    return sanitize_filename(rom_name.replace("\\", "/").split("/")[-1])
+_zip_member = rom_path
 
 
 def _base(game: Game, naming: str) -> str:
@@ -229,7 +223,9 @@ def _unit_for(game: Game, stored: list[StoredFile], root: Path, options: ExportO
         files = []
         for s in stored:
             path = root / s.path
-            rest = PurePosixPath(s.path).name
+            # Inside a game's folder, keep any subfolders (`<romset>/<game>/content/a.bin`).
+            parts = PurePosixPath(s.path).parts
+            rest = "/".join(parts[2:]) if len(stored) > 1 and len(parts) > 2 else parts[-1]
             ext = PurePosixPath(rest).suffix
             name = rest if len(stored) > 1 else base + ext
             files.append((name, s.size, FileSource(path, s.sha1)))
@@ -254,7 +250,7 @@ def _unit_for(game: Game, stored: list[StoredFile], root: Path, options: ExportO
             warnings.append(f"{game.name}: {rom.name} is not in the library")
             return None
         size, src = sources[rom.id]
-        files.append((_flat(rom.name), size, src))
+        files.append((rom_path(rom.name), size, src))
     if fmt in ("zip", "7z"):
         members = tuple((_zip_member(r.name), sources[r.id][1]) for r in roms)
         name = f"{base}.{fmt}"

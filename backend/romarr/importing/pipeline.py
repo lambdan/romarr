@@ -15,6 +15,8 @@ Used for browser uploads, import folders and the Unmatched queue. Steps:
 """
 
 import asyncio
+import functools
+import hashlib
 import logging
 import os
 import shutil
@@ -57,7 +59,7 @@ from romarr.models import (
     StoredFormat,
     UnmatchedFile,
 )
-from romarr.naming import sanitize_filename, unique_name
+from romarr.naming import rom_basename, rom_path, sanitize_filename, unique_name
 from romarr.stats import bump
 
 log = logging.getLogger(__name__)
@@ -206,13 +208,39 @@ def walk_files(path: Path, skip: set[Path] | None = None) -> list[Path]:
     return out
 
 
-def _zip_member_name(rom_name: str) -> str:
-    parts = PurePosixPath(rom_name.replace("\\", "/")).parts
-    return "/".join(sanitize_filename(p) for p in parts if p not in ("", ".", ".."))
+MIN_PARTIAL_START = 64  # bytes
+MAX_FILLER_CHECK = 1024 * 1024  # bytes
 
 
-def _flat_name(rom_name: str) -> str:
-    return sanitize_filename(rom_name.replace("\\", "/").split("/")[-1])
+@functools.lru_cache(maxsize=256)
+def _filler_sha1s(size: int) -> frozenset[str]:
+    """SHA-1s of a blank file of this size: all 00 or all FF bytes."""
+    return frozenset(hashlib.sha1(bytes([b]) * size).hexdigest() for b in (0x00, 0xFF))
+
+
+def is_filler(size: int, sha1: str | None) -> bool:
+    """A placeholder (under 64 bytes) or blank filler (only 00 or FF bytes, up to 1 MiB)."""
+    if size < MIN_PARTIAL_START:
+        return True
+    return size <= MAX_FILLER_CHECK and sha1 in _filler_sha1s(size)
+
+
+def _is_filler(c: "Candidate") -> bool:
+    return c.hashes is not None and is_filler(c.hashes.size, c.hashes.full.sha1)
+
+
+def _not_enough_to_start(game: Game, new: dict[int, "Candidate"]) -> bool:
+    """Whether these files are no sign the user has this game, so they shouldn't start a
+    partial game: placeholders (`.keep`, empty files) and blank filler (all 00 or FF bytes)
+    that happen to match a small file of some multi-file game. Cue/gdi sheets always count."""
+    names = {r.id: r.name for r in game.roms}
+    if any(is_sheet(names[rom_id]) for rom_id in new):
+        return False
+    return all(_is_filler(c) for c in new.values())
+
+
+_zip_member_name = rom_path
+_flat_name = rom_basename
 
 
 class Importer:
@@ -488,6 +516,11 @@ class Importer:
             for r in required_roms(game.roms)
             if r.id in missing_before and r.id not in new and not (from_chd and is_sheet(r.name))
         ]
+        if still_missing and not stored and not replacing and _not_enough_to_start(game, new):
+            # A placeholder (`.keep`, an empty file, a lone newline) matching a tiny file of
+            # some multi-file game is no sign the user has that game: left unmatched, unless
+            # it matched something else.
+            return
         try:
             needed = sum(c.hashes.size for c in new.values() if c.hashes)
             free = (await asyncio.to_thread(shutil.disk_usage, library.path)).free
@@ -625,7 +658,7 @@ class Importer:
             rom = roms[rom_id]
             assert c.hashes is not None
             if folder:
-                rel = f"{romset.folder_name}/{base}/{_flat_name(rom.name)}"
+                rel = f"{romset.folder_name}/{base}/{rom_path(rom.name)}"
             else:
                 rel = f"{romset.folder_name}/{base}{PurePosixPath(_flat_name(rom.name)).suffix}"
             await self._place_file(
