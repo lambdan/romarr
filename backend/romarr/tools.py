@@ -14,6 +14,9 @@ TOOLS: dict[str, list[str]] = {
     "dolphin-tool": ["dolphin-tool", "/usr/games/dolphin-tool"],
 }
 
+# Not in the default image: missing them is normal, not a problem to warn about.
+OPTIONAL = {"dolphin-tool"}
+
 
 def find_executable(name: str) -> str | None:
     """Path of the first executable found for a tool in TOOLS."""
@@ -21,7 +24,11 @@ def find_executable(name: str) -> str | None:
 
 
 async def detect_tool(name: str, args: list[str] | None = None) -> dict[str, Any]:
-    args = args or []
+    info = await _detect(name, args or [])
+    return {**info, "optional": name in OPTIONAL}
+
+
+async def _detect(name: str, args: list[str]) -> dict[str, Any]:
     path = find_executable(name)
     if path is None:
         return {"name": name, "available": False, "path": None, "version": None}

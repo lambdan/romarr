@@ -47,6 +47,7 @@ class RomsetOut(BaseModel):
     dat_version: str | None
     dat_imported_at: datetime | None
     counts: RomsetCounts
+    size_on_disk: int = 0  # bytes of the files in its folder
 
 
 class GameSummary(BaseModel):
@@ -109,6 +110,16 @@ async def _romset_out(session: SessionDep, romsets: list[Romset]) -> list[Romset
             select(DatVersion).join(latest, DatVersion.id == latest.c.id)
         )
     }
+    sizes = dict(
+        (
+            await session.execute(
+                select(Game.romset_id, func.sum(StoredFile.size))
+                .join(StoredFile, StoredFile.game_id == Game.id)
+                .where(Game.romset_id.in_(ids))
+                .group_by(Game.romset_id)
+            )
+        ).all()
+    )
     out = []
     for r in romsets:
         c = counts.get(r.id)
@@ -129,6 +140,7 @@ async def _romset_out(session: SessionDep, romsets: list[Romset]) -> list[Romset
                 counts=RomsetCounts(
                     **{k: getattr(c, k) for k in RomsetCounts.model_fields} if c else {}
                 ),
+                size_on_disk=int(sizes.get(r.id) or 0),
             )
         )
     return out

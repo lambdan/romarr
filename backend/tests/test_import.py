@@ -324,3 +324,11 @@ async def test_cd_game_to_chd_and_back(client, lib):
     job = await upload(client, ("Epsilon.chd", copy.read_bytes()))
     assert job["result"]["imported"] >= 1, job
     assert (await games(client))["Epsilon (USA)"]["owned"]
+
+
+async def test_romset_list_reports_size_on_disk(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    assert (await client.get("/api/romsets")).json()[0]["size_on_disk"] == 0
+    await upload(client, ("a.gba", ALPHA))
+    stored = lib / GBA / "Alpha (USA).zip"
+    assert (await client.get("/api/romsets")).json()[0]["size_on_disk"] == stored.stat().st_size

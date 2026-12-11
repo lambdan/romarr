@@ -100,6 +100,7 @@ export interface Tool {
   available: boolean
   path: string | null
   version: string | null
+  optional: boolean
 }
 
 export interface SystemStatus {
@@ -140,6 +141,7 @@ export interface Romset {
   dat_version: string | null
   dat_imported_at: string | null
   counts: RomsetCounts
+  size_on_disk: number
 }
 
 export type StorageFormat = 'auto' | 'torrentzip' | 'raw' | 'chd' | 'rvz'
