@@ -10,6 +10,8 @@ TOOLS: dict[str, list[str]] = {
     "chdman": ["chdman"],
     "7-Zip": ["7zz", "7z"],
     "xdelta3": ["xdelta3"],
+    # Optional (image built with WITH_DOLPHIN=1); Debian installs it in /usr/games.
+    "dolphin-tool": ["dolphin-tool", "/usr/games/dolphin-tool"],
 }
 
 

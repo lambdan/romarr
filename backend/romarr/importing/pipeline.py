@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from romarr.config import get_config
-from romarr.files import archives, chd
+from romarr.files import archives, chd, rvz
 from romarr.files.hashing import Hashes, hash_file, sha1_file
 from romarr.files.ops import copy_file, new_temp_path, place, recycle, remove_stored
 from romarr.files.torrentzip import TooLargeForZip, ZipMember, write_torrentzip
@@ -80,6 +80,7 @@ ALWAYS_EXTRACT = (
     ".7z",
     ".rar",
     ".chd",
+    *rvz.SUFFIXES,
 )
 FREE_SPACE_MARGIN = 100 * 1024 * 1024
 HIDDEN_PREFIXES = (".", "@eaDir", "#recycle")
@@ -129,6 +130,8 @@ class Candidate:
     name: str
     extracted: bool = False
     from_chd: bool = False
+    from_rvz: bool = False  # the .iso of an RVZ/GCZ/WIA
+    container: Path | None = None  # the CHD/RVZ it came out of (may be inside an archive)
     hashes: Hashes | None = None
     matches: list[Rom] = field(default_factory=list)
     result: ImportResult | None = None
@@ -335,7 +338,7 @@ class Importer:
             source.candidates = await self._expand_file(
                 session, source, source.path, source.path.name, 0
             )
-        except (archives.ArchiveError, chd.ChdError, OSError) as exc:
+        except (archives.ArchiveError, chd.ChdError, rvz.RvzError, OSError) as exc:
             source.error = str(exc)
             source.candidates = []
 
@@ -369,9 +372,16 @@ class Importer:
             dest = self.work / uuid.uuid4().hex
             members = await chd.extract(path, dest)
             return [
-                Candidate(source, m, f"{name}/{m.name}", extracted=True, from_chd=True)
+                Candidate(
+                    source, m, f"{name}/{m.name}", extracted=True, from_chd=True, container=path
+                )
                 for m in members
             ]
+        if lower.endswith(rvz.SUFFIXES) and depth < MAX_ARCHIVE_DEPTH and rvz.available():
+            iso = await rvz.extract(path, self.work / uuid.uuid4().hex)
+            c = Candidate(source, iso, f"{name}/{iso.name}", extracted=True, from_rvz=True)
+            c.container = path
+            return [c]
         return [Candidate(source, path, name, extracted=extracted)]
 
     async def _prematch(
@@ -667,6 +677,9 @@ class Importer:
             await asyncio.to_thread(verify_zip, tmp, expected)
             contents = [content_entry(rom.name, h) for rom, _p, h in files]
             await self._place_container(session, library, rel, tmp, fmt, game, contents, None)
+        elif fmt == StoredFormat.RVZ:
+            rel = f"{romset.folder_name}/{base}.rvz"
+            await self._place_rvz(session, game, library, rel, files, new)
         else:  # CHD
             rel = f"{romset.folder_name}/{base}.chd"
             await self._place_chd(session, game, library, rel, files, new)
@@ -713,12 +726,13 @@ class Importer:
     ) -> None:
         root = Path(library.path)
         contents = [content_entry(rom.name, h) for rom, _p, h in files]
-        chd_sources = {c.source.path for c in new.values() if c.from_chd}
+        chd_sources = {c.container for c in new.values() if c.from_chd}
         tmp = new_temp_path(root, ".chd")
         sheets: dict[str, str] | None = None
         if len(chd_sources) == 1 and all(c.from_chd for c in new.values()):
             # Already a CHD of exactly these tracks: keep it as it is.
             src = next(iter(chd_sources))
+            assert src is not None
             try:  # a CHD from this library (a rename): link instead of copying gigabytes
                 await asyncio.to_thread(os.link, src, tmp)
             except OSError:
@@ -756,6 +770,45 @@ class Importer:
             raise
         await self._place_container(
             session, library, rel, tmp, StoredFormat.CHD, game, contents, sheets
+        )
+
+    async def _place_rvz(
+        self,
+        session: AsyncSession,
+        game: Game,
+        library: Library,
+        rel: str,
+        files: list[tuple[Rom, Path, Hashes]],
+        new: dict[int, Candidate],
+    ) -> None:
+        root = Path(library.path)
+        (rom, iso, hashes) = files[0]
+        tmp = new_temp_path(root, ".rvz")
+        sources = [c for c in new.values() if c.from_rvz]
+        if (
+            len(new) == 1
+            and len(sources) == 1
+            and sources[0].container is not None
+            and sources[0].container.suffix.lower() == ".rvz"
+            and sources[0].path == iso
+        ):
+            # Already an RVZ of this disc: keep it as it is (link it if it's in the library).
+            src = sources[0].container
+            try:
+                await asyncio.to_thread(os.link, src, tmp)
+            except OSError:
+                await asyncio.to_thread(copy_file, src, tmp)
+        else:
+            await rvz.create(iso, tmp)
+        try:
+            if await rvz.sha1(tmp) != hashes.full.sha1:
+                raise rvz.RvzError(f"{rel} doesn't match the disc after converting")
+        except rvz.RvzError:
+            tmp.unlink(missing_ok=True)
+            raise
+        contents = [content_entry(rom.name, hashes)]
+        await self._place_container(
+            session, library, rel, tmp, StoredFormat.RVZ, game, contents, None
         )
 
     # -- unmatched files and sources -----------------------------------------------------

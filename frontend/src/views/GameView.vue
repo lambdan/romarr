@@ -19,7 +19,7 @@ async function load() {
   }
 }
 
-const formatNames: Record<string, string> = { raw: 'Uncompressed', torrentzip: 'TorrentZip', chd: 'CHD' }
+const formatNames: Record<string, string> = { raw: 'Uncompressed', torrentzip: 'TorrentZip', chd: 'CHD', rvz: 'RVZ' }
 
 async function deleteFiles() {
   if (!game.value) return

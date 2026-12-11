@@ -64,7 +64,7 @@ Private repo to start. Maybe public later.
 ## Stack & deployment
 
 - Python (FastAPI) backend + background worker (jobs queued in Postgres), Vue 3 + Bootstrap 5 frontend, served from one app container. Postgres in docker compose. DB migrations run automatically on start.
-- The image ships the external tools: `chdman` (mame-tools), 7-Zip (`7zz`, also reads rar), later `dolphin-tool` (RVZ) and `xdelta3` (patches). Aim for amd64 + arm64 (Raspberry Pi, ARM NAS, Apple Silicon); if a tool only exists for amd64, that feature may be amd64-only.
+- The image ships the external tools: `chdman` (mame-tools), 7-Zip (`7zz`, also reads rar), `xdelta3` (patches), and optionally `dolphin-tool` (RVZ, see Files on disk). Aim for amd64 + arm64 (Raspberry Pi, ARM NAS, Apple Silicon); if a tool only exists for amd64, that feature may be amd64-only.
 - `PUID`/`PGID` (linuxserver.io style) so files on disk aren't owned by root.
 - `/config` volume for logs, automatic backups, raw DAT files and cover art cache.
 - REST API with an API key (like the Arr apps). Password optional (defaults to none).
@@ -87,7 +87,8 @@ Private repo to start. Maybe public later.
 - Storage format is chosen per romset, with defaults per system:
     - Carts: TorrentZip or raw. TorrentZip-style zips (fixed timestamps, file order, compression) make the same ROM always give a byte-identical zip: needed for dedupe and hardlinks.
     - CDs: CHD (`chdman createcd`). PS2 DVDs: CHD (`createdvd`).
-    - GameCube/Wii: RVZ (lossless, via `dolphin-tool`; raw until that is added).
+    - GameCube/Wii: RVZ (lossless, via `dolphin-tool`).
+        - Implemented in M6: Debian only packages `dolphin-tool` inside the full `dolphin-emu` (+500 MB, ~240 libraries, amd64 only in trixie), and a headless source build would take hours under arm64 emulation in CI. So the image has a build option, `--build-arg WITH_DOLPHIN=1`, and RVZ is used only when `dolphin-tool` is found (else GameCube/Wii stay raw, and `.rvz` files go to Unmatched). Settings: block size 128 KiB, zstd level 5 (Dolphin's suggestion); conversion is deterministic, so hardlink dedupe works. Placement is verified with `dolphin-tool verify -a sha1` (the SHA-1 of the disc, read straight from the RVZ, no temp space). Imported `.rvz` files are kept as they are; `.gcz`/`.wia` are converted. Uncompressed exports convert back to `.iso`. CI's Ubuntu has no `dolphin-tool`, so the RVZ tests only run in an image built with it.
     - Very large discs (PS3, Xbox 360, Wii U): raw `.iso`, chosen per system (not by a size threshold). No store-only zip around a single file: it saves nothing, emulators can't read it, and it rules out instant hardlink exports.
     - Games made of several files: TorrentZip and CHD already hold them as one file. With raw storage (eg bin/cue kept as-is), a multi-file game gets its own folder, `<romset>/<Game Name>/`, so it's still one item and still playable. Single-file games stay flat in the romset folder.
     - Changing a romset's format runs a background repack job.
@@ -104,7 +105,7 @@ Private repo to start. Maybe public later.
 ## Import & matching
 
 - Implemented in M2 (details decided while building):
-    - Storage format "auto" per romset: CHD for games with a `.cue`/`.gdi` and for PS2 `.iso`; raw for PS3, Xbox 360, Wii U, and GameCube/Wii (until RVZ); TorrentZip otherwise. TorrentZip falls back to raw near 4 GiB (no ZIP64 yet). Changing a romset's format applies to new imports; repacking existing games is M5.
+    - Storage format "auto" per romset: CHD for games with a `.cue`/`.gdi` and for PS2 `.iso`; RVZ for GameCube/Wii (raw without `dolphin-tool`); raw for PS3, Xbox 360, Wii U; TorrentZip otherwise. TorrentZip falls back to raw near 4 GiB (no ZIP64 yet). Changing a romset's format applies to new imports; repacking existing games is M5.
     - A partially owned multi-file game is stored raw in `<romset>/<Game>/` until its last file arrives. Then it is packed into the romset's format and the partial files go to the recycle bin.
     - A CHD built from bin/cue keeps the original cue text in the DB. An imported CHD whose tracks match is kept as it is; a CHD counts as having the game's `.cue`/`.gdi`.
     - Imports run one at a time (a per-process lock), so two jobs never place the same game.
@@ -199,4 +200,4 @@ Notes:
 - M3 (done): Bulk scan (archives, pre-match, dupes, summary, cleanup), library scan/adopt, stats.
 - M4 (done): Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
 - M5 (done): Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
-- M6: Sync profiles, patches, cover art, RVZ, API key + password.
+- M6 (done): Sync profiles, patches, cover art, RVZ, API key + password.

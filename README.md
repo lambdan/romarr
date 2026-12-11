@@ -9,8 +9,9 @@ romArr does not download ROMs. It assumes you dump your own cartridges and discs
 **Status:** early development. Working: DAT import (No-Intro, Redump, daily packs), importing
 ROMs by upload, import folder or bulk scan (TorrentZip, CHD, hardlinks, recycle bin), library
 scans, collections, 1G1R and exports (browser zip or folder; Analogue Pocket and RetroArch
-layouts), bitrot checks, DAT-update renames, repacks and backups. See `CLAUDE.md` for the design
-and milestones.
+layouts), sync profiles for SD cards and devices, patches (IPS/BPS/UPS/xdelta), cover art,
+bitrot checks, DAT-update renames, repacks, backups, and an optional password with an API key.
+See `CLAUDE.md` for the design and milestones.
 
 ## Running it
 
@@ -40,6 +41,24 @@ Then open http://localhost:6464.
    wait in Unmatched. Activity shows what ran.
 4. **Export** a romset or collection: a zip in the browser, or a folder (eg for the Analogue
    Pocket or RetroArch) in `/export`.
+5. **Sync** an SD card or device: make a sync profile, then sync from Chrome/Edge or with the
+   small `romarr-sync.py` script (Sync page). It only replaces or deletes files it wrote itself
+   and that are unchanged, so saves are safe.
+6. **Optional, under Settings:** a password (the API key for scripts is under Security), and
+   cover art from libretro-thumbnails (needs internet, off by default).
+
+### GameCube and Wii (RVZ)
+
+romArr stores GameCube/Wii discs as RVZ when `dolphin-tool` is available. Debian only packages
+it with the whole Dolphin emulator (about 500 MB extra, amd64 only), so the published image
+leaves it out and those discs are stored as `.iso`. To get RVZ, build the image yourself:
+
+```sh
+docker build --build-arg WITH_DOLPHIN=1 -t romarr:dolphin .
+```
+
+Then use `image: romarr:dolphin` in your compose file. Already imported discs can be repacked
+from the romset page.
 
 | Variable | Default | |
 |---|---|---|
