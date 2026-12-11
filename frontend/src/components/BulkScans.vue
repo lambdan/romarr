@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { api, type Job } from '../api'
 import { formatBytes, formatTime } from '../format'
 import { usePolling } from '../polling'
+import BulkScanReport from './BulkScanReport.vue'
 
 interface CleanupInfo {
   files: number
@@ -28,6 +29,13 @@ const queueUnmatched = ref(false)
 const scans = ref<Job[]>([])
 const error = ref<string | null>(null)
 const busy = ref(false)
+const openReports = ref(new Set<number>())
+
+function toggleReport(id: number) {
+  const next = new Set(openReports.value)
+  if (!next.delete(id)) next.add(id)
+  openReports.value = next
+}
 
 function result(job: Job): BulkResult | null {
   return (job.result as unknown as BulkResult) ?? null
@@ -75,7 +83,7 @@ usePolling(load, 3000)
       <h2 class="h5">Bulk scan a folder</h2>
       <p class="small text-body-secondary">
         For a folder of old collections mounted into the container: every file (and archive) in it is checked, and
-        whatever a romset wants is imported. Files are left where they are; afterwards you choose what to delete.
+        whatever a romset wants is imported. Files are left where they are: nothing in the folder is changed. Afterwards a report shows what was useful and what is junk.
         Archives are checked by their listing first, so ones holding nothing useful are never unpacked.
       </p>
       <div v-if="error" class="alert alert-danger">{{ error }}</div>
@@ -126,6 +134,9 @@ usePolling(load, 3000)
             </template>
           </dl>
           <div class="d-flex flex-wrap gap-2">
+            <button class="btn btn-sm btn-outline-secondary" type="button" :aria-expanded="openReports.has(job.id)" @click="toggleReport(job.id)">
+              {{ openReports.has(job.id) ? 'Hide report' : 'Report: what was useful, what is junk' }}
+            </button>
             <template v-for="what in ['duplicates', 'imported'] as const" :key="what">
               <span v-if="result(job)!.cleaned[what]" class="small text-body-secondary align-self-center">
                 Deleted {{ result(job)!.cleaned[what]!.files }} {{ what === 'duplicates' ? 'duplicate' : 'imported' }} files
@@ -143,6 +154,7 @@ usePolling(load, 3000)
               </button>
             </template>
           </div>
+          <BulkScanReport v-if="openReports.has(job.id)" :job-id="job.id" />
         </template>
       </div>
     </div>
