@@ -29,6 +29,8 @@ usePolling(async () => {
       api.get<Library[]>('/libraries'),
     ])
     status.value ??= await api.get<SystemStatus>('/system/status')
+    const ids = new Set(romsets.value.map((r) => r.id))
+    if ([...selected.value].some((id) => !ids.has(id))) selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
     error.value = null
   } catch (e) {
     error.value = (e as Error).message
@@ -95,6 +97,55 @@ function sortBy(key: SortKey) {
     sortKey.value = key
     // Numbers read best biggest first; names A to Z.
     sortDesc.value = columns.find((c) => c.key === key)?.numeric ?? false
+  }
+}
+
+// Selection (list view): delete several romsets at once.
+const selected = ref(new Set<number>())
+const deleting = ref(false)
+const allShownSelected = computed(() => shown.value.length > 0 && shown.value.every((r) => selected.value.has(r.id)))
+const someShownSelected = computed(() => shown.value.some((r) => selected.value.has(r.id)))
+
+function toggle(id: number) {
+  const next = new Set(selected.value)
+  if (!next.delete(id)) next.add(id)
+  selected.value = next
+}
+
+function toggleAllShown() {
+  const next = new Set(selected.value)
+  const all = allShownSelected.value
+  for (const r of shown.value) {
+    if (all) next.delete(r.id)
+    else next.add(r.id)
+  }
+  selected.value = next
+}
+
+async function deleteSelected() {
+  const chosen = (romsets.value ?? []).filter((r) => selected.value.has(r.id))
+  if (!chosen.length) return
+  const withFiles = chosen.filter((r) => r.size_on_disk > 0)
+  const bytes = withFiles.reduce((n, r) => n + r.size_on_disk, 0)
+  let text = `Remove ${chosen.length} romset${chosen.length === 1 ? '' : 's'} and their game lists from romArr?`
+  if (withFiles.length)
+    text += `\n\n${withFiles.length} of them have files on disk (${formatBytes(bytes)}). The files stay in their folders, untouched.`
+  else text += '\n\nNone of them have files on disk.'
+  if (!confirm(text)) return
+  deleting.value = true
+  error.value = null
+  try {
+    for (const r of chosen) {
+      await api.delete(`/romsets/${r.id}`)
+      const next = new Set(selected.value)
+      next.delete(r.id)
+      selected.value = next
+      romsets.value = (romsets.value ?? []).filter((x) => x.id !== r.id)
+    }
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -165,6 +216,13 @@ const shown = computed(() => {
       placeholder="Filter romsets…"
       aria-label="Filter romsets by name or system"
     />
+    <template v-if="view === 'list' && selected.size">
+      <span class="small text-body-secondary">{{ selected.size }} selected</span>
+      <button type="button" class="btn btn-sm btn-outline-secondary" @click="selected = new Set()">Clear</button>
+      <button type="button" class="btn btn-sm btn-outline-danger" :disabled="deleting" @click="deleteSelected">
+        {{ deleting ? 'Deleting…' : 'Delete' }}
+      </button>
+    </template>
     <div class="btn-group btn-group-sm" role="group" aria-label="Layout">
       <button
         type="button"
@@ -192,6 +250,16 @@ const shown = computed(() => {
     <table class="table table-hover align-middle romset-table">
       <thead>
         <tr>
+          <th scope="col" class="select-cell">
+            <input
+              type="checkbox"
+              class="form-check-input"
+              :checked="allShownSelected"
+              :indeterminate="someShownSelected && !allShownSelected"
+              aria-label="Select all shown romsets"
+              @change="toggleAllShown"
+            />
+          </th>
           <th
             v-for="c in columns"
             :key="c.key"
@@ -207,7 +275,16 @@ const shown = computed(() => {
         </tr>
       </thead>
       <tbody>
-        <tr v-for="r in shown" :key="r.id">
+        <tr v-for="r in shown" :key="r.id" :class="{ 'table-active': selected.has(r.id) }">
+          <td class="select-cell">
+            <input
+              type="checkbox"
+              class="form-check-input"
+              :checked="selected.has(r.id)"
+              :aria-label="`Select ${r.name}`"
+              @change="toggle(r.id)"
+            />
+          </td>
           <td class="name-cell">
             <RouterLink :to="`/romsets/${r.id}`" class="fw-semibold text-decoration-none">{{ r.name }}</RouterLink>
           </td>
@@ -258,6 +335,9 @@ const shown = computed(() => {
 <style scoped>
 .romset-card:hover {
   border-color: #5aa9ff;
+}
+.select-cell {
+  width: 1px;
 }
 .romset-table th {
   white-space: nowrap;

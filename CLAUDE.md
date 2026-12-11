@@ -172,6 +172,11 @@ Private repo to start. Maybe public later.
 - Cover art (optional, needs internet): libretro-thumbnails, whose images are named by No-Intro names, so matches are exact and no API key is needed. Fetch on demand from thumbnails.libretro.com, or import a downloaded system repo for offline use.
     - Implemented in M6: off by default. Fetched on demand from the libretro-thumbnails GitHub repos (`raw.githubusercontent.com/libretro-thumbnails/<System_with_underscores>/master/Named_Boxarts/…`; thumbnails.libretro.com had an empty index when tested), following git symlinks (clones, discs). Lookup order: the game, its parent, the title without "(Disc n)". Cached in `/config/covers`; misses remembered for 30 days. A local copy of the repos (setting: folder) is checked first and needs no internet. Shown on the game page.
 
+- Desktop first. Nobody manages a ROM library from a phone; don't spend effort on phone layouts. The one phone flow that matters: search a game, open it, Download (single game, `GET /api/games/{id}/download`: one file as the ROM itself, several as a zip).
+- Overview: cards or a sortable list (remembered per browser), filter, multiselect delete in the list. Deleting a romset only forgets it; files stay on disk.
+- Bulk scan: never changes the scanned folder. Each scan has a report (useful / already had / junk / unreadable, folders ranked by junk, CSV). The user prefers deleting the folder themselves over more delete features.
+- Optional tools (`tools.OPTIONAL`, eg `dolphin-tool`) are not warned about when missing.
+
 ## Testing
 
 - Tests use made-up files and made-up DATs. Never commit real ROMs or DATs.
@@ -191,6 +196,19 @@ Notes:
 - Debian's `7zip` package installs 7-Zip as `7z` (upstream name `7zz`); `romarr.tools` accepts either.
 - The local machine has Docker's legacy builder (no buildx), so the Dockerfile can't use BuildKit-only features. CI builds amd64 + arm64 with buildx.
 - Docker creates missing bind-mount folders as root; create `data/*` folders before starting containers.
+- CI runs Python 3.13 with `chdman`, 7-Zip and `xdelta3` installed. A local venv may lack some tools (their tests skip) or run another Python, so CI can fail where local runs pass. To run exactly what ships, run the suite inside the image:
+  `docker build -t romarr:latest . && cd backend && docker run --rm --network host -v "$PWD":/src:ro -w /tmp -e PYTHONPATH=/src -e ROMARR_DATABASE_URL=postgresql+asyncpg://romarr:romarr@localhost:5432/romarr_test --entrypoint sh romarr:latest -c "pip install -q pytest pytest-asyncio httpx; cp -r /src/tests /src/pyproject.toml /tmp/ && python -m pytest -q tests/"`
+  Build with `--build-arg WITH_DOLPHIN=1` to also run the RVZ tests (CI can't: Ubuntu has no `dolphin-tool`).
+- External tools can hang on bad input (`chdman createcd` spins forever on a cue without tracks). Imports run one at a time, so validate input before shelling out.
+- Frontend formatting: no Prettier config in the repo. If you run Prettier, use `--no-semi --single-quote --print-width 120` (the existing style) and only on files you changed; check the diff for unrelated rewraps.
+- The image job in CI occasionally fails on a network error in `npm ci` (ECONNRESET); re-run the failed job.
+- The GHCR package is private while the repo is: `docker login ghcr.io` with a token that has `read:packages`.
+
+## Working agreements (for Claude)
+
+- The user is happy for work to continue without check-ins: per feature, branch, commit, push, open a PR, wait for CI, squash-merge when green. Record decisions in this file.
+- Background maintenance must be gentle on disks: small random batches every few minutes (eg bitrot: up to 100 files or 1 GiB per run), never daily bursts or full passes.
+- Never commit real ROMs or DATs; tests use made-up files.
 
 # Milestones
 
@@ -201,3 +219,4 @@ Notes:
 - M4 (done): Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
 - M5 (done): Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
 - M6 (done): Sync profiles, patches, cover art, RVZ, API key + password.
+- After M6 (from first real use): bulk scan report, overview list view + multiselect delete, single-game download, fixes (good dump after a DAT update, chdman hang on trackless cues, false "dolphin-tool missing" warning).
