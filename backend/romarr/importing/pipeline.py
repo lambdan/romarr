@@ -15,6 +15,8 @@ Used for browser uploads, import folders and the Unmatched queue. Steps:
 """
 
 import asyncio
+import functools
+import hashlib
 import logging
 import os
 import shutil
@@ -207,14 +209,32 @@ def walk_files(path: Path, skip: set[Path] | None = None) -> list[Path]:
 
 
 MIN_PARTIAL_START = 64  # bytes
+MAX_FILLER_CHECK = 1024 * 1024  # bytes
 
 
-def _too_small_to_start(game: Game, new: dict[int, "Candidate"]) -> bool:
-    """Whether these files are too small to start a partial game. Cue/gdi sheets always count."""
+@functools.lru_cache(maxsize=256)
+def _filler_sha1s(size: int) -> frozenset[str]:
+    """SHA-1s of a blank file of this size: all 00 or all FF bytes."""
+    return frozenset(hashlib.sha1(bytes([b]) * size).hexdigest() for b in (0x00, 0xFF))
+
+
+def _is_filler(c: "Candidate") -> bool:
+    h = c.hashes
+    if h is None:
+        return False
+    if h.size < MIN_PARTIAL_START:
+        return True
+    return h.size <= MAX_FILLER_CHECK and h.full.sha1 in _filler_sha1s(h.size)
+
+
+def _not_enough_to_start(game: Game, new: dict[int, "Candidate"]) -> bool:
+    """Whether these files are no sign the user has this game, so they shouldn't start a
+    partial game: placeholders (`.keep`, empty files) and blank filler (all 00 or FF bytes)
+    that happen to match a small file of some multi-file game. Cue/gdi sheets always count."""
     names = {r.id: r.name for r in game.roms}
     if any(is_sheet(names[rom_id]) for rom_id in new):
         return False
-    return sum(c.hashes.size for c in new.values() if c.hashes) < MIN_PARTIAL_START
+    return all(_is_filler(c) for c in new.values())
 
 
 _zip_member_name = rom_path
@@ -494,7 +514,7 @@ class Importer:
             for r in required_roms(game.roms)
             if r.id in missing_before and r.id not in new and not (from_chd and is_sheet(r.name))
         ]
-        if still_missing and not stored and not replacing and _too_small_to_start(game, new):
+        if still_missing and not stored and not replacing and _not_enough_to_start(game, new):
             # A placeholder (`.keep`, an empty file, a lone newline) matching a tiny file of
             # some multi-file game is no sign the user has that game: left unmatched, unless
             # it matched something else.

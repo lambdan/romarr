@@ -173,16 +173,17 @@ async def test_raw_multi_file_game_keeps_subfolders(client, lib, tmp_path):
 async def test_tiny_file_does_not_start_a_partial_game(client, lib):
     # A `.keep` placeholder (a lone newline) matching a 1-byte file of a multi-file game.
     big = blob("big", 4096)
-    files = [("Eta\\ca-bundle.pem", b"\n"), ("Eta\\code.bin", big)]
+    zeros = bytes(2048)  # blank filler, eg an all-zero DMI.bin of a disc dump
+    files = [("Eta\\ca-bundle.pem", b"\n"), ("Eta\\DMI.bin", zeros), ("Eta\\code.bin", big)]
     await add_dat(client, make_dat(GBA, {"Eta (Europe)": files}))
 
-    job = await upload(client, ("keep.txt", b"\n"))
+    job = await upload(client, ("keep.txt", b"\n"), ("pad.bin", zeros))
     assert job["result"]["partial"] == 0
     assert not (lib / GBA).exists()
     assert not (await games(client))["Eta (Europe)"]["partial"]
 
     # Together with a real file of the game it counts.
-    job = await upload(client, ("keep.txt", b"\n"), ("code.bin", big))
+    job = await upload(client, ("keep.txt", b"\n"), ("pad.bin", zeros), ("code.bin", big))
     assert job["result"]["games"] == 1, job["result"]
     assert (await games(client))["Eta (Europe)"]["owned"]
 
