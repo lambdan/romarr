@@ -573,7 +573,7 @@ class Importer:
             if old:
                 await _restore_rows(session, library, old)
             for c in new.values():
-                c.set(ImportResult.FAILED, game_id, f"{game_name}: {exc}")
+                c.set(ImportResult.FAILED, game_id, f"{game_name}: {_short_error(exc)}")
             # Some files may have been placed before the failure.
             await refresh_owned(session, [game_id])
             await session.commit()
@@ -1014,7 +1014,12 @@ class Importer:
                 session.add(SeenFile(**common, member=member, size=size, crc32=crc))
         for c in source.candidates:
             h = c.hashes
-            if c.result != ImportResult.UNMATCHED or c.queued or h is None:
+            # Failed ones too: they match a game, so the next check after a DAT import (or
+            # "Check earlier bulk scans again") tries them again.
+            remember = c.result == ImportResult.FAILED or (
+                c.result == ImportResult.UNMATCHED and not c.queued
+            )
+            if not remember or h is None:
                 continue
             if is_filler(h.size, h.full.sha1):
                 continue  # would match some tiny file somewhere, and never be imported
@@ -1045,6 +1050,14 @@ class Importer:
                 shutil.move(path, target)
         except OSError:
             log.warning("Could not clean up %s", path, exc_info=True)
+
+
+def _short_error(exc: BaseException) -> str:
+    """The database's own message rather than SQLAlchemy's, which repeats the whole statement
+    and its parameters."""
+    orig = getattr(exc, "orig", None)
+    text = str(orig if orig is not None else exc)
+    return text if len(text) <= 300 else text[:300] + "…"
 
 
 def _snapshot(s: StoredFile) -> dict[str, Any]:

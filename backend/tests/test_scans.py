@@ -272,3 +272,30 @@ async def test_dat_added_after_bulk_scan_finds_earlier_files(client, lib, tmp_pa
     # Nothing to find: the check leaves no job behind.
     await add_dat(client, make_dat("Other", {"Theta (USA)": [("Theta (USA).gba", blob("t"))]}))
     assert len((await client.get("/api/jobs?kind=import.rematch_seen")).json()) == 1
+
+
+async def test_failed_bulk_scan_import_is_tried_again(client, lib, tmp_path, monkeypatch):
+    from romarr.importing import pipeline
+
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "alpha.gba").write_bytes(ALPHA)
+
+    async def broken(*args, **kwargs):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(pipeline, "place", broken)
+    job = await run_job(client, await client.post("/api/import/bulk", json={"path": str(old)}))
+    assert job["result"]["failed"] == 1
+    history = (await client.get("/api/import/history")).json()["items"]
+    assert history[0]["message"] == "Alpha (USA): disk on fire"
+    monkeypatch.undo()
+
+    r = await client.post("/api/jobs", json={"kind": "import.rematch_seen"})
+    assert r.status_code == 201, r.text
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded", job
+    assert job["result"]["games"] == 1
+    assert (await games(client))["Alpha (USA)"]["owned"]

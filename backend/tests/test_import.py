@@ -409,3 +409,22 @@ def test_sheet_has_tracks():
     assert not sheet_has_tracks("a.cue", b"cue")
     assert sheet_has_tracks("a.gdi", b"3\n1 0 4 2352 track01.bin 0\n")
     assert not sheet_has_tracks("a.gdi", b"0\n")
+
+
+async def test_inode_numbers_above_bigint_range(client, lib, monkeypatch):
+    # Some filesystems (mergerfs, ZFS, network shares) report inode numbers above 2^63.
+    import os as _os
+
+    from romarr.files import ops
+
+    real = ops.file_id
+
+    def huge(st):
+        fake = _os.stat_result((st.st_mode, st.st_ino + 2**63 + 5, *tuple(st)[2:]))
+        return real(fake)
+
+    monkeypatch.setattr(ops, "file_id", huge)
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    job = await upload(client, ("a.gba", ALPHA))
+    assert job["result"]["games"] == 1 and job["result"]["failed"] == 0, job["result"]
+    assert (await games(client))["Alpha (USA)"]["owned"]
