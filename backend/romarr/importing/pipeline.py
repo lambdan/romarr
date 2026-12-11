@@ -57,7 +57,7 @@ from romarr.models import (
     StoredFormat,
     UnmatchedFile,
 )
-from romarr.naming import sanitize_filename, unique_name
+from romarr.naming import rom_basename, rom_path, sanitize_filename, unique_name
 from romarr.stats import bump
 
 log = logging.getLogger(__name__)
@@ -206,13 +206,19 @@ def walk_files(path: Path, skip: set[Path] | None = None) -> list[Path]:
     return out
 
 
-def _zip_member_name(rom_name: str) -> str:
-    parts = PurePosixPath(rom_name.replace("\\", "/")).parts
-    return "/".join(sanitize_filename(p) for p in parts if p not in ("", ".", ".."))
+MIN_PARTIAL_START = 64  # bytes
 
 
-def _flat_name(rom_name: str) -> str:
-    return sanitize_filename(rom_name.replace("\\", "/").split("/")[-1])
+def _too_small_to_start(game: Game, new: dict[int, "Candidate"]) -> bool:
+    """Whether these files are too small to start a partial game. Cue/gdi sheets always count."""
+    names = {r.id: r.name for r in game.roms}
+    if any(is_sheet(names[rom_id]) for rom_id in new):
+        return False
+    return sum(c.hashes.size for c in new.values() if c.hashes) < MIN_PARTIAL_START
+
+
+_zip_member_name = rom_path
+_flat_name = rom_basename
 
 
 class Importer:
@@ -488,6 +494,11 @@ class Importer:
             for r in required_roms(game.roms)
             if r.id in missing_before and r.id not in new and not (from_chd and is_sheet(r.name))
         ]
+        if still_missing and not stored and not replacing and _too_small_to_start(game, new):
+            # A placeholder (`.keep`, an empty file, a lone newline) matching a tiny file of
+            # some multi-file game is no sign the user has that game: left unmatched, unless
+            # it matched something else.
+            return
         try:
             needed = sum(c.hashes.size for c in new.values() if c.hashes)
             free = (await asyncio.to_thread(shutil.disk_usage, library.path)).free
@@ -625,7 +636,7 @@ class Importer:
             rom = roms[rom_id]
             assert c.hashes is not None
             if folder:
-                rel = f"{romset.folder_name}/{base}/{_flat_name(rom.name)}"
+                rel = f"{romset.folder_name}/{base}/{rom_path(rom.name)}"
             else:
                 rel = f"{romset.folder_name}/{base}{PurePosixPath(_flat_name(rom.name)).suffix}"
             await self._place_file(

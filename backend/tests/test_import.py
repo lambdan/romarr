@@ -133,6 +133,60 @@ async def test_raw_format_keeps_multi_file_games_in_a_folder(client, lib):
     assert all(g["owned"] for g in (await games(client)).values())
 
 
+async def test_raw_multi_file_game_keeps_subfolders(client, lib, tmp_path):
+    # Digital sets (eg Wii U) list files in folders, with the same name in several of them.
+    gamma = blob("gamma", 3000)
+    files = [
+        ("Zeta [ABC]\\code\\cert.pem", ALPHA),
+        ("Zeta [ABC]\\content\\cert.pem", BETA),
+        ("Zeta [ABC]\\meta\\..\\meta.xml", gamma),
+    ]
+    await add_dat(client, make_dat(GBA, {"Zeta (Europe)": files}))
+    await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+
+    first = await upload(client, ("a.pem", ALPHA), ("b.pem", BETA))
+    assert first["result"]["partial"] == 2
+    folder = lib / GBA / "Zeta (Europe)" / "Zeta [ABC]"
+    assert (folder / "code" / "cert.pem").read_bytes() == ALPHA
+    assert (folder / "content" / "cert.pem").read_bytes() == BETA
+
+    second = await upload(client, ("m.xml", gamma))
+    assert second["result"]["imported"] == 1
+    assert (folder / "meta" / "meta.xml").read_bytes() == gamma
+    assert (await games(client))["Zeta (Europe)"]["owned"]
+    # already where they belong: nothing to rename
+    assert (await client.get("/api/romsets/1/renames")).json()["total"] == 0
+
+    for fmt in ("as_stored", "raw"):
+        dest = tmp_path / fmt
+        r = await client.post(
+            "/api/exports/folder",
+            json={"source": {"romset_id": 1}, "options": {"format": fmt}, "destination": str(dest)},
+        )
+        assert r.status_code == 202, r.text
+        await run_queued_jobs()
+        out = dest / "Zeta (Europe)" / "Zeta [ABC]"
+        assert (out / "code" / "cert.pem").read_bytes() == ALPHA, fmt
+        assert (out / "content" / "cert.pem").read_bytes() == BETA, fmt
+
+
+async def test_tiny_file_does_not_start_a_partial_game(client, lib):
+    # A `.keep` placeholder (a lone newline) matching a 1-byte file of a multi-file game.
+    big = blob("big", 4096)
+    files = [("Eta\\ca-bundle.pem", b"\n"), ("Eta\\code.bin", big)]
+    await add_dat(client, make_dat(GBA, {"Eta (Europe)": files}))
+
+    job = await upload(client, ("keep.txt", b"\n"))
+    assert job["result"]["partial"] == 0
+    assert not (lib / GBA).exists()
+    assert not (await games(client))["Eta (Europe)"]["partial"]
+
+    # Together with a real file of the game it counts.
+    job = await upload(client, ("keep.txt", b"\n"), ("code.bin", big))
+    assert job["result"]["games"] == 1, job["result"]
+    assert (await games(client))["Eta (Europe)"]["owned"]
+
+
 async def test_archive_input_and_unmatched(client, lib):
     await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
     buf = io.BytesIO()

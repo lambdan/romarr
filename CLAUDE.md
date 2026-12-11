@@ -117,6 +117,10 @@ Private repo to start. Maybe public later.
     - Library scan (per romset, per library, and every 12 h) forgets files deleted by hand and adopts untracked files in romset folders. Adoption hardlinks the source into place instead of copying it, and leftovers (duplicates, originals of repacked files) go to the recycle bin. Files changed in the last 60 s are left for the next scan.
     - Stats: lifetime counters live in a `stats` table. Library storage counts hardlinked files once (by device + inode).
 
+- From real use:
+    - DAT file names may contain folders (Wii U and other digital sets: `Title [ID]\\content\\app\\x.pem`, often the same name in several folders). Raw multi-file games keep those folders inside `<romset>/<Game>/` (`naming.rom_path`), and exports keep them too; only single-file games use the bare file name.
+    - Files under 64 bytes in total (no cue/gdi) never start a partial game: a `.keep` or empty file matching a tiny file of some multi-file game is junk, not a sign the user has it. They still count once a real file of the game comes along.
+
 - Hash CRC32, MD5, SHA-1 and SHA-256 in one read pass. Cache checksums by (path, size, mtime) so rescans don't hash everything again.
 - Match on SHA-1, then MD5, then CRC32 + size (some DATs only have CRC).
 - Archives are read with `7zz` (zip, 7z, rar). Pre-match using the CRC32 + size in archive listings before extracting anything. Limit nesting depth, never follow symlinks out of the scanned folder, reject entries with `..` paths. A source archive is only deleted if every file in it was imported or is already owned.
@@ -219,4 +223,4 @@ Notes:
 - M4 (done): Collections, 1G1R, exports (browser zip, export to folder, layout presets, GoodSet naming), BIOS/system files + RetroArch preset.
 - M5 (done): Integrity checks, DAT updates with rename preview, backups (scheduled + restore with path remap), storage format change/repack, free space checks.
 - M6 (done): Sync profiles, patches, cover art, RVZ, API key + password.
-- After M6 (from first real use): bulk scan report, overview list view + multiselect delete, single-game download, fixes (good dump after a DAT update, chdman hang on trackless cues, false "dolphin-tool missing" warning).
+- After M6 (from first real use): bulk scan report, overview list view + multiselect delete, single-game download, fixes (good dump after a DAT update, chdman hang on trackless cues, false "dolphin-tool missing" warning, DAT files in subfolders colliding, placeholder files starting partial games).

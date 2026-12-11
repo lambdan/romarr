@@ -24,7 +24,7 @@ from romarr.importing.formats import is_sheet, resolve_format
 from romarr.importing.matching import entry_matches_rom, required_roms
 from romarr.importing.pipeline import After, Importer, work_root
 from romarr.models import Game, Rom, Romset, StoredFile, StoredFormat
-from romarr.naming import sanitize_filename, unique_name
+from romarr.naming import rom_basename, rom_path, sanitize_filename, unique_name
 
 
 @dataclass
@@ -45,8 +45,7 @@ class Change:
         }
 
 
-def _flat(rom_name: str) -> str:
-    return sanitize_filename(rom_name.replace("\\", "/").split("/")[-1])
+_flat = rom_basename
 
 
 def current_base(folder: str, path: str) -> str:
@@ -120,8 +119,13 @@ async def plan_renames(session: AsyncSession, romset: Romset) -> list[Change]:
         for s in files:
             if s.format == StoredFormat.RAW:
                 rom = _rom_for(s, g.roms)
-                name = _flat(rom.name) if rom else PurePosixPath(s.path).name
                 in_folder = len(roms) > 1 or not g.owned
+                if rom is not None:
+                    name = rom_path(rom.name) if in_folder else _flat(rom.name)
+                elif in_folder:  # keep where it is inside the game's folder
+                    name = "/".join(PurePosixPath(s.path).parts[2:]) or PurePosixPath(s.path).name
+                else:
+                    name = PurePosixPath(s.path).name
                 if in_folder:
                     target = f"{folder}/{base}/{name}"
                 else:
