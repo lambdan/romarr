@@ -332,3 +332,25 @@ async def test_romset_list_reports_size_on_disk(client, lib):
     await upload(client, ("a.gba", ALPHA))
     stored = lib / GBA / "Alpha (USA).zip"
     assert (await client.get("/api/romsets")).json()[0]["size_on_disk"] == stored.stat().st_size
+
+
+async def test_good_dump_replaces_file_left_by_a_dat_update(client, lib):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    await upload(client, ("a.gba", ALPHA))
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", BETA)]}, version="2"))
+    job = await upload(client, ("b.gba", BETA))
+    assert job["result"]["imported"] == 1, job
+    assert (await games(client))["Alpha (USA)"]["owned"]
+    with zipfile.ZipFile(lib / GBA / "Alpha (USA).zip") as z:
+        assert z.read("Alpha (USA).gba") == BETA
+    recycled = [p for p in (lib / RECYCLE_DIR_NAME).rglob("*") if p.is_file()]
+    assert len(recycled) == 1  # the old dump, in the recycle bin
+
+
+def test_sheet_has_tracks():
+    from romarr.files.chd import sheet_has_tracks
+
+    assert sheet_has_tracks("a.cue", b'FILE "a.bin" BINARY\r\n  TRACK 01 MODE2/2352\r\n')
+    assert not sheet_has_tracks("a.cue", b"cue")
+    assert sheet_has_tracks("a.gdi", b"3\n1 0 4 2352 track01.bin 0\n")
+    assert not sheet_has_tracks("a.gdi", b"0\n")

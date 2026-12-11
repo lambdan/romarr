@@ -1,8 +1,10 @@
 import asyncio
-from pathlib import Path
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -10,6 +12,8 @@ from sqlalchemy.orm import selectinload
 from romarr.api.romsets import Ref
 from romarr.covers import KINDS, find_cover
 from romarr.db import SessionDep
+from romarr.exports.plan import ExportOptions, ExportSource, build_plan
+from romarr.exports.zipstream import ZipStream, _chunks
 from romarr.files.ops import remove_stored
 from romarr.importing.matching import missing_roms, refresh_owned
 from romarr.models import Game, Romset, StoredFile, System
@@ -123,6 +127,56 @@ async def _get(session, game_id: int) -> Game:
     if game is None:
         raise HTTPException(404, "Game not found")
     return game
+
+
+def _attachment(name: str) -> str:
+    ascii_name = name.encode("ascii", "replace").decode().replace('"', "'")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+
+
+@router.get("/{game_id}/download")
+async def download_game(game_id: int, session: SessionDep) -> StreamingResponse:
+    """The game's ROM, ready to use: one file as it is (a zip is unpacked), or a zip when
+    the game has several files. Disc images stay as stored (CHD/RVZ)."""
+    game = await _get(session, game_id)
+    plan = await build_plan(
+        session,
+        ExportSource(game_ids=[game.id]),
+        ExportOptions(format="raw", m3u=False, include_bios=True),
+        download=True,
+    )
+    if not plan.entries:
+        raise HTTPException(404, f"{game.name} isn't in the library")
+    if len(plan.entries) == 1:
+        entry = plan.entries[0]
+        chunks = _chunks(entry)
+
+        async def stream():  # noqa: ANN202
+            while (chunk := await asyncio.to_thread(next, chunks, None)) is not None:
+                yield chunk
+
+        return StreamingResponse(
+            stream(),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Length": str(entry.size),
+                "Content-Disposition": _attachment(PurePosixPath(entry.path).name),
+            },
+        )
+    # The zip is named after the game: no need for a folder of the same name inside it.
+    tops = {e.path.split("/", 1)[0] for e in plan.entries}
+    entries = plan.entries
+    if len(tops) == 1 and all("/" in e.path for e in entries):
+        entries = [replace(e, path=e.path.split("/", 1)[1]) for e in entries]
+    zs = ZipStream(entries)
+    return StreamingResponse(
+        zs.__aiter__(),
+        media_type="application/zip",
+        headers={
+            "Content-Length": str(zs.size),
+            "Content-Disposition": _attachment(f"{game.name}.zip"),
+        },
+    )
 
 
 @router.get("/{game_id}")

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from pathlib import Path
 
 from romarr.tools import find_executable
@@ -13,6 +14,15 @@ SHEET_SUFFIXES = (".cue", ".gdi")
 
 class ChdError(Exception):
     pass
+
+
+def sheet_has_tracks(name: str, data: bytes) -> bool:
+    """Does a .cue/.gdi list at least one track? chdman spins forever on one that doesn't."""
+    text = data.decode("latin-1")
+    if name.lower().endswith(".gdi"):
+        first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        return first.isdigit() and int(first) > 0
+    return re.search(r"^\s*TRACK\s+\d+", text, re.IGNORECASE | re.MULTILINE) is not None
 
 
 def available() -> bool:
