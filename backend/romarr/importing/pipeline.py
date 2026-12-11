@@ -468,6 +468,20 @@ class Importer:
                 c.set(ImportResult.DUPLICATE, game.id, f"Already have {game.name}")
             return
 
+        stale = [
+            st
+            for st in stored
+            if not any(entry_matches_rom(e, r) for e in st.contents for r in game.roms)
+        ]
+        if stale:
+            # Files that no longer match any ROM of the game (its DAT entry changed): they
+            # make way for the good dump like in replace mode, and are recycled after.
+            old += [_snapshot(st) for st in stale]
+            for st in stale:
+                await session.delete(st)
+            await session.flush()
+            stored = [st for st in stored if st not in stale]
+
         from_chd = [c for c in new.values() if c.from_chd]
         still_missing = [
             r

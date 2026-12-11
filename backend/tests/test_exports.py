@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from conftest import run_queued_jobs
 from romfactory import blob, cd_image, cue_for, make_dat
-from test_import import GBA, add_dat, games, upload
+from test_import import ALPHA, GBA, add_dat, games, upload
 
 from romarr.api.exports import ExportRequest, encode_spec
 from romarr.exports.plan import ExportOptions, ExportSource
@@ -203,3 +203,22 @@ async def test_chd_exports_back_to_original_bin_cue(client, tmp_path):
     out = tmp_path / "out" / "Disc (USA)"
     assert (out / "Disc (USA).cue").read_bytes() == cue
     assert (out / "Disc (USA).bin").read_bytes() == image
+
+
+async def test_single_game_download(client, lib):
+    await add_dat(client, make_dat(GBA, {
+        "Alpha (USA)": [("Alpha (USA).gba", ALPHA)],
+        "Twin (USA)": [("Twin (USA).bin", b"one" * 100), ("Twin (USA).cue", b"cue")],
+    }))  # fmt: skip
+    await upload(client, ("a.gba", ALPHA), ("t.bin", b"one" * 100), ("t.cue", b"cue"))
+    ids = {g["name"]: g["id"] for g in (await client.get("/api/romsets/1/games")).json()["items"]}
+
+    r = await client.get(f"/api/games/{ids['Alpha (USA)']}/download")
+    assert r.status_code == 200
+    assert r.content == ALPHA  # unpacked from the stored TorrentZip
+    assert 'filename="Alpha (USA).gba"' in r.headers["content-disposition"]
+
+    r = await client.get(f"/api/games/{ids['Twin (USA)']}/download")
+    assert r.headers["content-type"] == "application/zip"
+    names = sorted(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
+    assert names == ["Twin (USA).bin", "Twin (USA).cue"]

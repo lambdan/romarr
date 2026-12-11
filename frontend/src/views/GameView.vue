@@ -72,6 +72,8 @@ onMounted(load)
       <span v-if="game.category" class="badge text-bg-dark border">{{ game.category }}</span>
     </div>
 
+    <a v-if="game.owned" :href="`/api/games/${game.id}/download`" class="btn btn-primary mb-3" download>Download</a>
+
     <div class="form-check form-switch mb-3">
       <input
         id="wanted"
