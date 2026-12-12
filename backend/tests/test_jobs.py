@@ -3,6 +3,7 @@ import asyncio
 from sqlalchemy import select, update
 
 from romarr.db import get_sessionmaker
+from romarr.importing.pipeline import import_lock
 from romarr.jobs import JobContext, enqueue, job_kind
 from romarr.models import Job, JobStatus
 from romarr.worker import Worker
@@ -18,6 +19,14 @@ async def _wait(ctx: JobContext) -> None:
     while True:
         await ctx.progress(0.5, "waiting")
         await asyncio.sleep(0.02)
+
+
+@job_kind("test.import_lock", "Holds the import lock until cancelled")
+async def _hold_import_lock(ctx: JobContext) -> None:
+    async with import_lock():
+        while True:
+            await ctx.progress(0.5, "importing")
+            await asyncio.sleep(0.02)
 
 
 async def _job(job_id: int) -> Job:
@@ -138,5 +147,22 @@ async def test_concurrency_limit():
         assert await worker.fill(2) == 2
         assert await worker.fill(2) == 0
         assert worker.running == 2
+    finally:
+        await worker.shutdown()
+
+
+async def test_job_waiting_for_import_lock_frees_its_slot():
+    async with get_sessionmaker()() as session:
+        holder = await enqueue(session, "test.import_lock")
+        waiter = await enqueue(session, "test.import_lock")
+        other = await enqueue(session, "test.wait")
+    worker = Worker()
+    try:
+        assert await worker.fill(2) == 2  # the holder, and the waiter
+        await asyncio.sleep(0.1)  # let the waiter block on the lock
+        assert worker.running == 1
+        assert await worker.fill(2) == 1  # a scheduled job isn't held up behind them
+        assert (await _job(other.id)).status == "running"
+        assert (await _job(holder.id)).status == (await _job(waiter.id)).status == "running"
     finally:
         await worker.shutdown()

@@ -23,7 +23,8 @@ import shutil
 import uuid
 import zlib
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -48,6 +49,7 @@ from romarr.importing.matching import (
     required_roms,
 )
 from romarr.importing.verify import verify_zip
+from romarr.jobs.registry import waiting
 from romarr.models import (
     Game,
     HashCache,
@@ -91,6 +93,19 @@ HIDDEN_PREFIXES = (".", "@eaDir", "#recycle")
 
 # One import at a time per process, so two jobs never place the same game concurrently.
 _IMPORT_LOCK = asyncio.Lock()
+
+
+@asynccontextmanager
+async def import_lock() -> AsyncIterator[None]:
+    """Holds _IMPORT_LOCK. A job waiting for it doesn't take up a worker slot meanwhile, so
+    a long bulk scan doesn't stop scheduled jobs from running."""
+    with waiting():
+        await _IMPORT_LOCK.acquire()
+    try:
+        yield
+    finally:
+        _IMPORT_LOCK.release()
+
 
 Progress = Callable[[float | None, str | None], Awaitable[None]]
 
@@ -318,7 +333,9 @@ class Importer:
         """Import in batches, so a big scan never extracts everything at once. A multi-file
         game split over two batches is stored partly, then completed: same result."""
         batches = _batches(files)
-        async with _IMPORT_LOCK:
+        if _IMPORT_LOCK.locked():
+            await self.progress(None, "Waiting for another import to finish")
+        async with import_lock():
             for i, batch in enumerate(batches):
                 self._batch = (i, len(batches))
                 try:

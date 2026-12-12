@@ -22,7 +22,7 @@ from romarr.importing.layout import (
     rebuild_games,
 )
 from romarr.importing.matching import refresh_owned
-from romarr.importing.pipeline import _IMPORT_LOCK, FREE_SPACE_MARGIN
+from romarr.importing.pipeline import FREE_SPACE_MARGIN, import_lock
 from romarr.jobs.queue import PRIORITY_USER, enqueue
 from romarr.jobs.registry import JobContext, job_kind
 from romarr.models import (
@@ -127,7 +127,7 @@ async def move_romset(ctx: JobContext) -> dict[str, Any]:
     pointed at the new library and a library scan checks it.
     """
     move = ctx.payload.get("move", True)
-    async with _IMPORT_LOCK:  # no import places files in this romset meanwhile
+    async with import_lock():  # no import places files in this romset meanwhile
         async with ctx.session() as session:
             romset = await session.get(Romset, ctx.payload["romset_id"])
             target = await session.get(Library, ctx.payload["library_id"])

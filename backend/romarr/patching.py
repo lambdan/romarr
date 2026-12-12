@@ -12,7 +12,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from romarr.tools import find_executable
+from romarr.tools import find_executable, gentle
 
 FORMATS = ("ips", "bps", "ups", "xdelta")
 
@@ -177,7 +177,7 @@ async def apply_xdelta(source: Path, patch: Path, out: Path) -> None:
     if exe is None:
         raise PatchError("xdelta3 isn't installed")
     proc = await asyncio.create_subprocess_exec(
-        exe, "-d", "-f", "-s", str(source), str(patch), str(out),
+        *gentle(exe, "-d", "-f", "-s", str(source), str(patch), str(out)),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )  # fmt: skip
     _, err = await proc.communicate()

@@ -31,7 +31,7 @@ from romarr.exports.plan import (
 from romarr.files import chd, rvz
 from romarr.files.hashing import CHUNK, sha1_file
 from romarr.files.torrentzip import ZipMember, write_torrentzip
-from romarr.tools import find_executable
+from romarr.tools import find_executable, gentle, tool_threads
 
 STAGING = ".romarr-export-tmp"
 
@@ -230,7 +230,10 @@ def _seven_zip(out: Path, folder: Path, members: list[tuple[str, Path]]) -> None
                 shutil.copyfile(path, target)
     archive = out.with_suffix(".7z")
     proc = subprocess.run(
-        [exe, "a", "-t7z", "-mx=9", "-bd", "-y", str(archive), "--", *[n for n, _p in members]],
+        gentle(
+            exe, "a", "-t7z", "-mx=9", f"-mmt{tool_threads()}", "-bd", "-y", str(archive),
+            "--", *[n for n, _p in members],
+        ),
         cwd=folder, capture_output=True, text=True, check=False,
     )  # fmt: skip
     if proc.returncode != 0:

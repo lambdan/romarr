@@ -5,7 +5,7 @@ import logging
 import re
 from pathlib import Path
 
-from romarr.tools import find_executable
+from romarr.tools import find_executable, gentle, tool_threads
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ async def _chdman(*args: str) -> str:
     if exe is None:
         raise ChdError("chdman is not installed")
     proc = await asyncio.create_subprocess_exec(
-        exe, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        *gentle(exe, *args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
     try:
         output, _ = await proc.communicate()
@@ -51,11 +51,11 @@ async def _chdman(*args: str) -> str:
 
 async def create_cd(sheet: Path, out: Path) -> None:
     """From a .cue or .gdi (with its tracks next to it)."""
-    await _chdman("createcd", "-i", str(sheet), "-o", str(out), "-f")
+    await _chdman("createcd", "-i", str(sheet), "-o", str(out), "-f", "-np", str(tool_threads()))
 
 
 async def create_dvd(iso: Path, out: Path) -> None:
-    await _chdman("createdvd", "-i", str(iso), "-o", str(out), "-f")
+    await _chdman("createdvd", "-i", str(iso), "-o", str(out), "-f", "-np", str(tool_threads()))
 
 
 async def verify(chd: Path) -> None:

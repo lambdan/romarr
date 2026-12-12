@@ -1,6 +1,7 @@
 """Detection of the external tools romArr shells out to."""
 
 import asyncio
+import os
 import shutil
 from typing import Any
 
@@ -27,6 +28,23 @@ PACKAGES = {"dolphin-tool": "dolphin-emu"}
 def find_executable(name: str) -> str | None:
     """Path of the first executable found for a tool in TOOLS."""
     return next((p for exe in TOOLS[name] if (p := shutil.which(exe))), None)
+
+
+def tool_threads() -> int:
+    """Threads a tool may use: half the cores, so the server and its other services stay
+    responsive while chdman or 7-Zip work through a big disc image."""
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def gentle(*cmd: str) -> list[str]:
+    """cmd at low CPU and I/O priority, where nice and ionice exist. Both exec the tool, so
+    killing the process still kills the tool."""
+    prefix: list[str] = []
+    if ionice := shutil.which("ionice"):
+        prefix += [ionice, "-c", "2", "-n", "7"]  # best effort, lowest; idle could starve
+    if nice := shutil.which("nice"):
+        prefix += [nice, "-n", "10"]
+    return [*prefix, *cmd]
 
 
 async def detect_tool(name: str, args: list[str] | None = None) -> dict[str, Any]:

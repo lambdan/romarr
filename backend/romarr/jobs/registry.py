@@ -1,6 +1,8 @@
 """Registry of job kinds and the context handed to a running job."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +14,30 @@ from romarr.models import Job
 
 class JobCancelled(Exception):
     """Raised inside a job when the user asked to cancel it."""
+
+
+class Slot:
+    """A running job's place in the worker's concurrency limit."""
+
+    waiting = False
+
+
+current_slot: ContextVar[Slot | None] = ContextVar("current_slot", default=None)
+
+
+@contextmanager
+def waiting() -> Iterator[None]:
+    """The current job is waiting (eg for the import lock): it doesn't count toward the
+    worker's concurrency meanwhile, so other jobs aren't held up behind it."""
+    slot = current_slot.get()
+    if slot is None:
+        yield
+        return
+    slot.waiting = True
+    try:
+        yield
+    finally:
+        slot.waiting = False
 
 
 class JobContext:

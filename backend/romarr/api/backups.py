@@ -19,7 +19,7 @@ from romarr.backup import (
     restore_backup,
 )
 from romarr.db import SessionDep
-from romarr.importing.pipeline import _IMPORT_LOCK
+from romarr.importing.pipeline import import_lock
 from romarr.jobs import PRIORITY_USER, enqueue
 from romarr.models import Library
 
@@ -141,7 +141,7 @@ async def upload(file: UploadFile) -> BackupDetails:
 async def restore(body: RestoreRequest, session: SessionDep) -> RestoreResult:
     """Replace the database with a backup, then scan every library to check the files."""
     path = await asyncio.to_thread(_path, body.name)
-    async with _IMPORT_LOCK:  # no import is placing files meanwhile
+    async with import_lock():  # no import is placing files meanwhile
         try:
             restored = await restore_backup(session, path, body.library_paths)
         except BackupError as exc:

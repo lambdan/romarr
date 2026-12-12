@@ -15,7 +15,15 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from romarr.db import get_sessionmaker
-from romarr.jobs import PRIORITY_SCHEDULED, JobCancelled, JobContext, all_kinds, get_kind
+from romarr.jobs import (
+    PRIORITY_SCHEDULED,
+    JobCancelled,
+    JobContext,
+    Slot,
+    all_kinds,
+    current_slot,
+    get_kind,
+)
 from romarr.models import Job, JobStatus
 from romarr.settings import load_settings
 
@@ -30,12 +38,13 @@ class Worker:
     ) -> None:
         self._sessionmaker = sessionmaker or get_sessionmaker()
         self._poll_seconds = poll_seconds
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: dict[asyncio.Task[None], Slot] = {}
         self._last_scheduled: dict[str, float] = {}
 
     @property
     def running(self) -> int:
-        return len(self._tasks)
+        """Jobs taking up a slot: one waiting for the import lock doesn't."""
+        return sum(not slot.waiting for slot in self._tasks.values())
 
     async def recover(self) -> int:
         """Requeue jobs that were running when the process stopped."""
@@ -118,13 +127,17 @@ class Worker:
             claimed = await self.claim()
             if claimed is None:
                 break
-            task = asyncio.create_task(self.execute(*claimed))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            slot = Slot()
+            task = asyncio.create_task(self.execute(*claimed, slot=slot))
+            self._tasks[task] = slot
+            task.add_done_callback(lambda t: self._tasks.pop(t, None))
             started += 1
         return started
 
-    async def execute(self, job_id: int, kind: str, payload: dict[str, Any]) -> None:
+    async def execute(
+        self, job_id: int, kind: str, payload: dict[str, Any], slot: Slot | None = None
+    ) -> None:
+        current_slot.set(slot)  # this task's own context
         job_kind = get_kind(kind)
         ctx = JobContext(job_id, payload, self._sessionmaker)
         status, result, error = JobStatus.SUCCEEDED, None, None
