@@ -8,7 +8,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from romarr.tools import find_executable
+from romarr.tools import find_executable, gentle
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ async def _run(*args: str) -> str:
     # dolphin-tool wants a "user folder" for temporary files; keep it out of $HOME.
     user = str(Path(tempfile.gettempdir()) / "romarr-dolphin")
     proc = await asyncio.create_subprocess_exec(
-        exe, args[0], "-u", user, *args[1:],
+        *gentle(exe, args[0], "-u", user, *args[1:]),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )  # fmt: skip
     try:
