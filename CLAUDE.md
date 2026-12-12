@@ -214,7 +214,8 @@ Notes:
 
 ## Working agreements (for Claude)
 
-- The user is happy for work to continue without check-ins: per feature, branch, commit, push, open a PR, wait for CI, squash-merge when green. Record decisions in this file.
+- The user is happy for work to continue without check-ins: per feature, branch, commit, push, open a PR, squash-merge when the local checks pass. Record decisions in this file.
+- GitHub Actions is disabled (Dec 2026: the account ran out of Actions minutes). Don't re-enable it or wait for CI. Before merging, run locally what CI ran: ruff, the backend tests in the venv, `npm run build`, and for changes that touch tools, files or the Dockerfile, the suite inside the image (see Notes). No image is published to GHCR while CI is off.
 - Background maintenance must be gentle on disks: small random batches every few minutes (eg bitrot: up to 100 files or 1 GiB per run), never daily bursts or full passes.
 - Never commit real ROMs or DATs; tests use made-up files.
 
