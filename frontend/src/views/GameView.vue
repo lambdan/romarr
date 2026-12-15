@@ -19,6 +19,8 @@ async function load() {
   }
 }
 
+const googleUrl = computed(() => `https://www.google.com/search?q=${encodeURIComponent(game.value?.name ?? '')}`)
+
 const formatNames: Record<string, string> = { raw: 'Uncompressed', torrentzip: 'TorrentZip', chd: 'CHD', rvz: 'RVZ' }
 
 async function deleteFiles() {
@@ -72,7 +74,10 @@ onMounted(load)
       <span v-if="game.category" class="badge text-bg-dark border">{{ game.category }}</span>
     </div>
 
-    <a v-if="game.owned" :href="`/api/games/${game.id}/download`" class="btn btn-primary mb-3" download>Download</a>
+    <div class="d-flex flex-wrap gap-2 mb-3">
+      <a v-if="game.owned" :href="`/api/games/${game.id}/download`" class="btn btn-primary" download>Download</a>
+      <a :href="googleUrl" class="btn btn-outline-secondary" target="_blank" rel="noreferrer">Google</a>
+    </div>
 
     <div class="form-check form-switch mb-3">
       <input
