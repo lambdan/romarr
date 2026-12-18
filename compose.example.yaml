@@ -6,9 +6,8 @@
 #
 # and open http://localhost:6464 (or http://<server>:6464).
 #
-# The image is private while the repo is: log in once with a GitHub token that can read
-# packages:  echo <token> | docker login ghcr.io -u <github user> --password-stdin
-# (Or build it yourself: clone the repo and use its compose.yaml, which builds from source.)
+# The published image is amd64. On arm64 (or to build it yourself), clone the repo and use
+# its compose.yaml, which builds from source.
 
 services:
   romarr:
@@ -18,7 +17,7 @@ services:
     environment:
       PUID: 1000 # user and group that own the files romArr writes: see `id` on the host
       PGID: 1000
-      TZ: Europe/Stockholm
+      TZ: Etc/UTC
       ROMARR_DATABASE_URL: postgresql+asyncpg://romarr:${POSTGRES_PASSWORD:-romarr}@db:5432/romarr
     volumes:
       # romArr's own data: logs, daily database backups, DAT files, cover art.

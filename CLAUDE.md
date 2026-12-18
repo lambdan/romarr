@@ -4,7 +4,6 @@ ROM manager inspired by Sonarr, Radarr, et al.
 
 Github: github.com/lambdan/romarr
 MIT License
-Private repo to start. Maybe public later.
 
 - Selfhosted and fully offline (no telemetry). No concern for http/security/yada yada. Meant to run locally in a Docker container. Maybe user accesses it through Tailscale.
 - Maybe option for cover art (IGDB?), but its optional
@@ -210,12 +209,11 @@ Notes:
 - External tools can hang on bad input (`chdman createcd` spins forever on a cue without tracks). Imports run one at a time, so validate input before shelling out.
 - Frontend formatting: no Prettier config in the repo. If you run Prettier, use `--no-semi --single-quote --print-width 120` (the existing style) and only on files you changed; check the diff for unrelated rewraps.
 - The image job in CI occasionally fails on a network error in `npm ci` (ECONNRESET); re-run the failed job.
-- The GHCR package is private while the repo is: `docker login ghcr.io` with a token that has `read:packages`.
 
 ## Working agreements (for Claude)
 
 - The user is happy for work to continue without check-ins: per feature, branch, commit, push, open a PR, squash-merge when the local checks pass. Record decisions in this file.
-- GitHub Actions is disabled (Dec 2026: the account ran out of Actions minutes). Don't re-enable it or wait for CI. Before merging, run locally what CI ran: ruff, the backend tests in the venv, `npm run build`, and for changes that touch tools, files or the Dockerfile, the suite inside the image (see Notes). The user publishes the image by hand: `docker build --platform linux/amd64 -t ghcr.io/lambdan/romarr:latest . && docker push ghcr.io/lambdan/romarr:latest` (their server is amd64; GHCR storage and transfer are free, even for private images, so the Packages budget doesn't block it).
+- GitHub Actions is disabled (Dec 2026: the account ran out of Actions minutes). Don't re-enable it or wait for CI. Before merging, run locally what CI ran: ruff, the backend tests in the venv, `npm run build`, and for changes that touch tools, files or the Dockerfile, the suite inside the image (see Notes). The user publishes the image by hand: `docker build --platform linux/amd64 -t ghcr.io/lambdan/romarr:latest . && docker push ghcr.io/lambdan/romarr:latest` (their server is amd64).
 - Background maintenance must be gentle on disks: small random batches every few minutes (eg bitrot: up to 100 files or 1 GiB per run), never daily bursts or full passes.
 - External tools run gently (`tools.gentle`: `nice -n 10`, `ionice -c 2 -n 7`) and `chdman create*`/7-Zip use half the cores (`tools.tool_threads`). Dec 2026: a bulk scan of a big folder with PS2/PS3 sets froze the user's 4-core/3.7 GB server for hours (no OOM, just starved). A job waiting for the import lock (`pipeline.import_lock`) doesn't count toward worker concurrency, so a long bulk scan doesn't stop scheduled jobs.
 - Never commit real ROMs or DATs; tests use made-up files.
