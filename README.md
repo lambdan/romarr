@@ -28,8 +28,8 @@ Two ways:
 
 - **Published image:** copy [`compose.example.yaml`](compose.example.yaml) to an empty folder
   as `compose.yaml` and follow the comments at its top. It uses `ghcr.io/lambdan/romarr:latest`
-  (amd64).
-- **From source** (amd64 or arm64): clone this repo and use its `compose.yaml`, which builds the image:
+  (amd64 + arm64), published by CI on every merge to main.
+- **From source:** clone this repo and use its `compose.yaml`, which builds the image:
 
   ```sh
   mkdir -p data/config data/roms data/import data/export   # or Docker makes them owned by root
