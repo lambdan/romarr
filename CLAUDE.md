@@ -213,9 +213,9 @@ Notes:
 ## Working agreements (for Claude)
 
 - The user is happy for work to continue without check-ins: per feature, branch, commit, push, open a PR, squash-merge when the local checks pass. Record decisions in this file.
-- GitHub Actions is disabled (Dec 2026: the account ran out of Actions minutes). Don't re-enable it or wait for CI. Before merging, run locally what CI ran: ruff, the backend tests in the venv, `npm run build`, and for changes that touch tools, files or the Dockerfile, the suite inside the image (see Notes). The user publishes the image by hand: `docker build --platform linux/amd64 -t ghcr.io/lambdan/romarr:latest . && docker push ghcr.io/lambdan/romarr:latest` (their server is amd64).
+- GitHub Actions is disabled. Don't re-enable it or wait for CI. Before merging, run locally what CI ran: ruff, the backend tests in the venv, `npm run build`, and for changes that touch tools, files or the Dockerfile, the suite inside the image (see Notes). The user publishes the image by hand: `docker build --platform linux/amd64 -t ghcr.io/lambdan/romarr:latest . && docker push ghcr.io/lambdan/romarr:latest`.
 - Background maintenance must be gentle on disks: small random batches every few minutes (eg bitrot: up to 100 files or 1 GiB per run), never daily bursts or full passes.
-- External tools run gently (`tools.gentle`: `nice -n 10`, `ionice -c 2 -n 7`) and `chdman create*`/7-Zip use half the cores (`tools.tool_threads`). Dec 2026: a bulk scan of a big folder with PS2/PS3 sets froze the user's 4-core/3.7 GB server for hours (no OOM, just starved). A job waiting for the import lock (`pipeline.import_lock`) doesn't count toward worker concurrency, so a long bulk scan doesn't stop scheduled jobs.
+- External tools run gently (`tools.gentle`: `nice -n 10`, `ionice -c 2 -n 7`) and `chdman create*`/7-Zip use half the cores (`tools.tool_threads`). A bulk scan of a big folder with PS2/PS3 sets once starved a small server for hours. A job waiting for the import lock (`pipeline.import_lock`) doesn't count toward worker concurrency, so a long bulk scan doesn't stop scheduled jobs.
 - Never commit real ROMs or DATs; tests use made-up files.
 
 # Milestones
