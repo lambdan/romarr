@@ -6,8 +6,7 @@
 #
 # and open http://localhost:6464 (or http://<server>:6464).
 #
-# The published image is amd64. On arm64 (or to build it yourself), clone the repo and use
-# its compose.yaml, which builds from source.
+# (Or build it yourself: clone the repo and use its compose.yaml, which builds from source.)
 
 services:
   romarr:
