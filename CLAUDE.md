@@ -201,7 +201,7 @@ Notes:
 - Tests need Postgres from `compose.dev.yaml`; they recreate a `romarr_test` database each run.
 - Jobs report progress with `await ctx.progress(...)`, which is also where cancellation is noticed. Jobs interrupted by a restart are requeued, so job handlers must be safe to run again.
 - Debian's `7zip` package installs 7-Zip as `7z` (upstream name `7zz`); `romarr.tools` accepts either.
-- The local machine has Docker's legacy builder (no buildx), so the Dockerfile can't use BuildKit-only features. CI builds amd64 + arm64 with buildx.
+- The Dockerfile needs BuildKit (`FROM --platform=$BUILDPLATFORM`), the default `docker build` here and in CI. CI builds amd64 + arm64 with buildx; the frontend stage runs natively because `npm ci` hung for hours under QEMU on arm64. The image job has a 60 min timeout (a normal run takes ~12).
 - Docker creates missing bind-mount folders as root; create `data/*` folders before starting containers.
 - CI runs Python 3.13 with `chdman`, 7-Zip and `xdelta3` installed. A local venv may lack some tools (their tests skip) or run another Python, so CI can fail where local runs pass. To run exactly what ships, run the suite inside the image:
   `docker build -t romarr:latest . && cd backend && docker run --rm --network host -v "$PWD":/src:ro -w /tmp -e PYTHONPATH=/src -e ROMARR_DATABASE_URL=postgresql+asyncpg://romarr:romarr@localhost:5432/romarr_test --entrypoint sh romarr:latest -c "pip install -q pytest pytest-asyncio httpx; cp -r /src/tests /src/pyproject.toml /tmp/ && python -m pytest -q tests/"`
