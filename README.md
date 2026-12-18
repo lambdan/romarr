@@ -11,16 +11,16 @@ ROMs by upload, import folder or bulk scan (TorrentZip, CHD, hardlinks, recycle 
 scans, collections, 1G1R and exports (browser zip or folder; Analogue Pocket and RetroArch
 layouts), sync profiles for SD cards and devices, patches (IPS/BPS/UPS/xdelta), cover art,
 bitrot checks, DAT-update renames, repacks, backups, and an optional password with an API key.
-See `CLAUDE.md` for the design and milestones.
+Design notes, decisions and milestones are in [`CLAUDE.md`](CLAUDE.md).
 
 ## Running it
 
 Two ways:
 
 - **Published image:** copy [`compose.example.yaml`](compose.example.yaml) to an empty folder
-  as `compose.yaml` and follow the comments at its top. CI publishes `ghcr.io/lambdan/romarr`
-  (amd64 + arm64) on every merge to main.
-- **From source:** clone this repo and use its `compose.yaml`, which builds the image:
+  as `compose.yaml` and follow the comments at its top. It uses `ghcr.io/lambdan/romarr:latest`
+  (amd64).
+- **From source** (amd64 or arm64): clone this repo and use its `compose.yaml`, which builds the image:
 
   ```sh
   mkdir -p data/config data/roms data/import data/export   # or Docker makes them owned by root
@@ -89,4 +89,4 @@ review the generated file in `romarr/migrations/versions/`.
 
 ## License
 
-MIT
+[MIT](LICENSE)
