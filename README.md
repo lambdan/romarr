@@ -13,6 +13,15 @@ layouts), sync profiles for SD cards and devices, patches (IPS/BPS/UPS/xdelta), 
 bitrot checks, DAT-update renames, repacks, backups, and an optional password with an API key.
 Design notes, decisions and milestones are in [`CLAUDE.md`](CLAUDE.md).
 
+## Disclaimer
+
+- **Back up your files.** romArr moves, renames, compresses and deletes files. It is careful
+  (verified copies, a recycle bin), but it is early software provided as is, without warranty.
+  The authors are not responsible for lost or damaged files.
+- **Get your ROMs legally.** romArr only manages files you already have. How you obtain them is
+  your responsibility; the authors do not endorse piracy and are not responsible for how the
+  software is used.
+
 ## Running it
 
 Two ways:
