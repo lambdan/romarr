@@ -367,15 +367,21 @@ class Importer:
         candidates = [c for s in sources for c in s.candidates]
         self.summary.files += len(candidates) + sum(len(s.skipped) for s in sources)
 
-        total = sum(c.path.stat().st_size for c in candidates) or 1
+        total = sum(_size_or_zero(c.path) for c in candidates) or 1
         done = 0
         async with self.sessionmaker() as session:
             for c in candidates:
                 await self.progress(0.3 + 0.4 * done / total, f"Checking {c.name}")
-                c.hashes = await self._hash(session, c)
+                try:
+                    c.hashes = await self._hash(session, c)
+                except OSError as exc:
+                    log.warning("Could not read %s: %s", c.path, exc)
+                    c.set(ImportResult.FAILED, None, f"Could not read {c.name}: {exc}")
+                    continue
                 done += c.hashes.size
             await session.commit()
 
+            candidates = [c for c in candidates if c.hashes is not None]
             matches = await find_roms(session, [c.hashes for c in candidates if c.hashes])
             for c, roms in zip(candidates, matches, strict=True):
                 c.matches = roms
@@ -404,8 +410,10 @@ class Importer:
             source.candidates = await self._expand_file(
                 session, source, source.path, source.path.name, 0
             )
-        except (archives.ArchiveError, chd.ChdError, rvz.RvzError, OSError) as exc:
-            source.error = str(exc)
+        except Exception as exc:
+            # One unreadable file never stops the rest of the batch.
+            log.warning("Could not read %s: %s", source.path, exc)
+            source.error = _short_error(exc)
             source.candidates = []
 
     async def _expand_file(
@@ -1067,6 +1075,13 @@ class Importer:
                 shutil.move(path, target)
         except OSError:
             log.warning("Could not clean up %s", path, exc_info=True)
+
+
+def _size_or_zero(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0  # reading it fails later, and is reported for that file
 
 
 def _short_error(exc: BaseException) -> str:

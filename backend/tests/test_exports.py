@@ -128,6 +128,18 @@ async def test_folder_export_hardlinks_and_skips_unchanged(client, lib, tmp_path
     assert (tmp_path / "raw" / "Alpha (USA).gba").read_bytes() == ROMS["Alpha (USA)"]
 
 
+async def test_folder_export_skips_a_damaged_file(client, lib, tmp_path):
+    stored = lib / GBA / "Beta Quest (Japan).zip"
+    data = bytearray(stored.read_bytes())
+    start = 30 + len("Beta Quest (Japan).gba")  # compressed data follows the local header
+    data[start : start + 16] = b"\xff" * 16
+    stored.write_bytes(bytes(data))
+
+    result = await export_folder(client, tmp_path / "raw", {"romset_id": 1}, format="raw")
+    assert result["written"] == 4
+    assert [f.split(":")[0] for f in result["failed"]] == ["Beta Quest (Japan).gba"]
+
+
 async def test_folder_export_rejects_romset_folders(client, lib):
     r = await client.post(
         "/api/exports/folder",

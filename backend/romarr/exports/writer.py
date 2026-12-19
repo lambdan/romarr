@@ -7,14 +7,16 @@ as needed.
 """
 
 import asyncio
+import logging
 import os
 import shutil
 import subprocess
 import uuid
 import zipfile
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from romarr.exports.plan import (
     ArchiveSource,
@@ -35,6 +37,8 @@ from romarr.tools import find_executable, gentle, tool_threads
 
 STAGING = ".romarr-export-tmp"
 
+log = logging.getLogger(__name__)
+
 
 class ExportError(Exception):
     pass
@@ -46,9 +50,10 @@ class WriteResult:
     linked: int = 0
     skipped: int = 0
     bytes: int = 0
+    failed: list[str] = field(default_factory=list)  # "<path>: <error>"
 
-    def as_dict(self) -> dict[str, int]:
-        return self.__dict__.copy()
+    def as_dict(self) -> dict[str, Any]:
+        return {**self.__dict__, "failed": list(self.failed)}
 
 
 def _copy(src_iter, dst: Path) -> int:
@@ -93,7 +98,12 @@ class FolderWriter:
             for i, entry in enumerate(plan.entries):
                 if self.progress:
                     await self.progress(i / total, f"Writing {entry.path}")
-                await self._write_entry(entry)
+                try:
+                    await self._write_entry(entry)
+                except Exception as exc:
+                    # A damaged library file never stops the rest of the export.
+                    log.warning("Could not export %s: %s", entry.path, exc)
+                    self.result.failed.append(f"{entry.path}: {exc}")
         finally:
             await asyncio.to_thread(shutil.rmtree, self.staging, True)
         return self.result

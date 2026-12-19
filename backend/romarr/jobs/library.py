@@ -314,7 +314,7 @@ async def verify_files(ctx: JobContext) -> dict[str, Any]:
     todo = [sid for sid, _size in rows]
     total = sum(size for _sid, size in rows)
 
-    checked = damaged = read = 0
+    checked = damaged = unreadable = read = 0
     problems: list[str] = []
     for sid in todo:
         async with ctx.session() as session:
@@ -328,7 +328,16 @@ async def verify_files(ctx: JobContext) -> dict[str, Any]:
             await ctx.progress(read / max(total, 1), f"Checking {path.name}")
             if not await asyncio.to_thread(root.is_dir):
                 raise FileNotFoundError(f"Library folder {root} is missing: is it mounted?")
-            problem = await asyncio.to_thread(_check, path, s)
+            try:
+                problem = await asyncio.to_thread(_check, path, s)
+            except OSError as exc:
+                # A read error says more about the disk than the file: report it, keep the
+                # file, and check it again next time.
+                log.warning("Could not read %s: %s", path, exc)
+                problems.append(f"{s.path}: could not read ({exc.strerror or exc})")
+                read += s.size
+                unreadable += 1
+                continue
             if problem is None and s.format == StoredFormat.CHD and chd.available():
                 try:
                     await chd.verify(path)
@@ -368,10 +377,18 @@ async def verify_files(ctx: JobContext) -> dict[str, Any]:
             await refresh_owned(session, [s.game_id])
             await bump(session, files_verified=1, bitrot_found=int(problem != "missing"))
             await session.commit()
-    if scheduled and not damaged:
+    if scheduled and not damaged and not unreadable:
         return {"quiet": True}
     message = f"{checked} files checked"
     if damaged:
         message += f", {damaged} damaged or missing"
+    if unreadable:
+        message += f", {unreadable} could not be read (kept)"
     await ctx.progress(1.0, message)
-    return {"checked": checked, "bytes": read, "damaged": damaged, "problems": problems[:50]}
+    return {
+        "checked": checked,
+        "bytes": read,
+        "damaged": damaged,
+        "unreadable": unreadable,
+        "problems": problems[:50],
+    }

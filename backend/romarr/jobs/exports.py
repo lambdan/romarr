@@ -23,6 +23,8 @@ async def export_folder(ctx: JobContext) -> dict[str, Any]:
         f"{plan.games} games to {dest}: {result.written} written, {result.linked} hardlinked, "
         f"{result.skipped} unchanged"
     )
+    if result.failed:
+        message += f", {len(result.failed)} failed: " + "; ".join(result.failed[:3])
     await ctx.progress(1.0, message)
     return {
         **result.as_dict(),
