@@ -1,4 +1,6 @@
 import asyncio
+import shutil
+import uuid
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -8,14 +10,26 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
+from starlette.background import BackgroundTask
 
 from romarr.api.romsets import Ref
 from romarr.covers import KINDS, find_cover
 from romarr.db import SessionDep
-from romarr.exports.plan import ExportOptions, ExportSource, build_plan
+from romarr.exports.plan import (
+    ChdTrackSource,
+    Entry,
+    ExportOptions,
+    ExportSource,
+    FileSource,
+    Plan,
+    RvzSource,
+    build_plan,
+)
+from romarr.exports.writer import FolderWriter
 from romarr.exports.zipstream import ZipStream, _chunks
 from romarr.files.ops import remove_stored
 from romarr.importing.matching import missing_roms, refresh_owned
+from romarr.importing.pipeline import work_root
 from romarr.models import Game, Romset, StoredFile, System
 from romarr.nointro import without_disc
 from romarr.settings import load_settings
@@ -135,18 +149,29 @@ def _attachment(name: str) -> str:
 
 
 @router.get("/{game_id}/download")
-async def download_game(game_id: int, session: SessionDep) -> StreamingResponse:
+async def download_game(
+    game_id: int, session: SessionDep, uncompressed: bool = False
+) -> StreamingResponse:
     """The game's ROM, ready to use: one file as it is (a zip is unpacked), or a zip when
-    the game has several files. Disc images stay as stored (CHD/RVZ)."""
+    the game has several files. Disc images stay as stored (CHD/RVZ), unless `uncompressed`:
+    then they are unpacked first (a DVD or GameCube/Wii disc to .iso, a CD to .bin/.cue),
+    which takes temp space in /config/tmp and a while for a big disc."""
     game = await _get(session, game_id)
+    options = ExportOptions(format="raw", m3u=False, include_bios=True)
     plan = await build_plan(
-        session,
-        ExportSource(game_ids=[game.id]),
-        ExportOptions(format="raw", m3u=False, include_bios=True),
-        download=True,
+        session, ExportSource(game_ids=[game.id]), options, download=not uncompressed
     )
     if not plan.entries:
         raise HTTPException(404, f"{game.name} isn't in the library")
+    cleanup = None
+    if any(isinstance(e.source, (ChdTrackSource, RvzSource)) for e in plan.entries):
+        work = work_root() / f"download-{uuid.uuid4().hex}"
+        cleanup = BackgroundTask(shutil.rmtree, work, True)
+        try:
+            plan.entries = await _unpack(plan, work, options)
+        except Exception:
+            await asyncio.to_thread(shutil.rmtree, work, True)
+            raise
     if len(plan.entries) == 1:
         entry = plan.entries[0]
         chunks = _chunks(entry)
@@ -157,6 +182,7 @@ async def download_game(game_id: int, session: SessionDep) -> StreamingResponse:
 
         return StreamingResponse(
             stream(),
+            background=cleanup,
             media_type="application/octet-stream",
             headers={
                 "Content-Length": str(entry.size),
@@ -171,12 +197,27 @@ async def download_game(game_id: int, session: SessionDep) -> StreamingResponse:
     zs = ZipStream(entries)
     return StreamingResponse(
         zs.__aiter__(),
+        background=cleanup,
         media_type="application/zip",
         headers={
             "Content-Length": str(zs.size),
             "Content-Disposition": _attachment(f"{game.name}.zip"),
         },
     )
+
+
+async def _unpack(plan: Plan, work: Path, options: ExportOptions) -> list[Entry]:
+    """Write the plan to a temp folder (unpacking CHDs and RVZs), and return entries that
+    read the written files. Left over if the download is cut short: emptied on restart."""
+    result = await FolderWriter(work, options).write(plan)
+    if result.failed:
+        raise HTTPException(500, "Could not unpack: " + "; ".join(result.failed[:3]))
+    out = []
+    for e in plan.entries:
+        path = work / e.path
+        size = (await asyncio.to_thread(path.stat)).st_size
+        out.append(Entry(e.path, size, FileSource(path), e.game_id))
+    return out
 
 
 @router.get("/{game_id}")

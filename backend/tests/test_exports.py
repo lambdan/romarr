@@ -11,6 +11,7 @@ from test_import import ALPHA, GBA, add_dat, games, upload
 from romarr.api.exports import ExportRequest, encode_spec
 from romarr.exports.plan import ExportOptions, ExportSource
 from romarr.files import chd
+from romarr.importing.pipeline import work_root
 
 ROMS = {
     "Alpha (USA)": blob("a-usa"),
@@ -234,3 +235,39 @@ async def test_single_game_download(client, lib):
     assert r.headers["content-type"] == "application/zip"
     names = sorted(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
     assert names == ["Twin (USA).bin", "Twin (USA).cue"]
+
+
+@pytest.mark.skipif(not chd.available(), reason="needs chdman")
+async def test_single_game_download_unpacks_discs(client, tmp_path):
+    root = tmp_path / "roms"
+    root.mkdir()
+    await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
+    iso = blob("dvd", 2048 * 64)
+    cue, image = cue_for("Disc (USA).bin"), cd_image("cd-download")
+    await add_dat(client, make_dat("Sony - PlayStation 2", {"Dvd (USA)": [("Dvd (USA).iso", iso)]}))
+    await add_dat(
+        client,
+        make_dat(
+            "Sony - PlayStation",
+            {"Disc (USA)": [("Disc (USA).cue", cue), ("Disc (USA).bin", image)]},
+        ),
+    )
+    await upload(client, ("d.iso", iso), ("Disc (USA).cue", cue), ("Disc (USA).bin", image))
+    assert (root / "Sony - PlayStation 2" / "Dvd (USA).chd").exists()
+    dvd = (await client.get("/api/romsets/1/games")).json()["items"][0]["id"]
+    disc = (await client.get("/api/romsets/2/games")).json()["items"][0]["id"]
+
+    r = await client.get(f"/api/games/{dvd}/download")
+    assert 'filename="Dvd (USA).chd"' in r.headers["content-disposition"]  # as stored
+
+    r = await client.get(f"/api/games/{dvd}/download?uncompressed=1")
+    assert r.status_code == 200
+    assert 'filename="Dvd (USA).iso"' in r.headers["content-disposition"]
+    assert r.content == iso
+
+    r = await client.get(f"/api/games/{disc}/download?uncompressed=1")
+    files = zipfile.ZipFile(io.BytesIO(r.content))
+    assert sorted(files.namelist()) == ["Disc (USA).bin", "Disc (USA).cue"]
+    assert files.read("Disc (USA).cue") == cue and files.read("Disc (USA).bin") == image
+    tmp = work_root()
+    assert not tmp.exists() or not any(p.name.startswith("download-") for p in tmp.iterdir())
