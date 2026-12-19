@@ -19,6 +19,15 @@ async function load() {
   }
 }
 
+// CHD and RVZ discs can also be downloaded unpacked (eg an .iso for PS2 recompilations).
+const unpackedLabel = computed(() => {
+  const stored = game.value?.stored ?? []
+  if (!stored.some((s) => s.format === 'chd' || s.format === 'rvz')) return null
+  const files = stored.flatMap((s) => s.files.map((f) => f.toLowerCase()))
+  if (files.some((f) => f.endsWith('.cue'))) return 'Download BIN/CUE'
+  if (files.some((f) => f.endsWith('.gdi'))) return 'Download uncompressed'
+  return 'Download ISO'
+})
 const googleUrl = computed(() => `https://www.google.com/search?q=${encodeURIComponent(game.value?.name ?? '')}`)
 
 const formatNames: Record<string, string> = { raw: 'Uncompressed', torrentzip: 'TorrentZip', chd: 'CHD', rvz: 'RVZ' }
@@ -76,6 +85,14 @@ onMounted(load)
 
     <div class="d-flex flex-wrap gap-2 mb-3">
       <a v-if="game.owned" :href="`/api/games/${game.id}/download`" class="btn btn-primary" download>Download</a>
+      <a
+        v-if="game.owned && unpackedLabel"
+        :href="`/api/games/${game.id}/download?uncompressed=1`"
+        class="btn btn-outline-primary"
+        title="Unpacked from the CHD/RVZ first: a big disc takes a minute before the download starts"
+        download
+        >{{ unpackedLabel }}</a
+      >
       <a :href="googleUrl" class="btn btn-outline-secondary" target="_blank" rel="noreferrer">Google</a>
     </div>
 
