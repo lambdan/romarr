@@ -286,7 +286,9 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
             job_id=ctx.job_id,
             progress=None,
             prematch=True,
-            queue_unmatched="loose",
+            # Not queued: the next scan checks them again (cheaply, by the checksum cache), so
+            # files a new DAT matches are adopted then.
+            queue_unmatched="none",
             adopt=True,
         )
         summary = await importer.run(files)

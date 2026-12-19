@@ -127,8 +127,8 @@ async def test_library_scan_adopts_files_put_in_by_hand(client, lib):
     ]
     assert all(g["owned"] for g in (await games(client)).values())
     assert len(list((lib / RECYCLE_DIR_NAME).rglob("*.gba"))) == 3  # originals + the extra copy
-    unmatched = (await client.get("/api/unmatched")).json()["items"]
-    assert [u["name"] for u in unmatched] == ["notes.txt"]
+    # Not queued: the next library scan checks loose files again anyway.
+    assert (await client.get("/api/unmatched")).json()["total"] == 0
 
     # Delete a file by hand: the next scan forgets it.
     (folder / "Alpha (USA).zip").unlink()

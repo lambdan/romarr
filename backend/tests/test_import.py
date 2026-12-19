@@ -451,3 +451,46 @@ async def test_damaged_archive_fails_alone(client, lib):
     failed = [e for e in history if e["result"] == "failed"]
     assert [e["name"] for e in failed] == ["broken.zip"]
     assert failed[0]["message"]
+
+
+async def test_unmatched_filters_summary_and_bulk(client, lib, tmp_path):
+    old = tmp_path / "old"
+    (old / "hacks").mkdir(parents=True)
+    (old / "other").mkdir()
+    for i in range(3):
+        (old / "hacks" / f"hack {i}.gba").write_bytes(blob(f"hack{i}"))
+    (old / "other" / "thing.bin").write_bytes(blob("thing"))
+    (old / "other" / "readme.txt").write_bytes(b"not a rom")
+    (old / "other" / "cover.jpg").write_bytes(blob("cover"))
+    r = await client.post("/api/import/bulk", json={"path": str(old), "queue_unmatched": True})
+    assert r.status_code == 202
+    await run_queued_jobs()
+
+    s = (await client.get("/api/unmatched/summary")).json()
+    assert s["total"] == 4  # junk (readme, cover) is never queued
+    assert {f["key"]: f["count"] for f in s["folders"]} == {
+        str(old / "hacks"): 3,
+        str(old / "other"): 1,
+    }
+    assert {e["key"]: e["count"] for e in s["extensions"]} == {".gba": 3, ".bin": 1}
+    assert [c["key"] for c in s["sources"]] == ["bulk_scan"]
+
+    page = (await client.get("/api/unmatched", params={"folder": str(old / "hacks")})).json()
+    assert page["total"] == 3
+    page = (await client.get("/api/unmatched", params={"folder": str(old)})).json()
+    assert page["total"] == 4  # subfolders included
+    assert (await client.get("/api/unmatched", params={"q": "thing"})).json()["total"] == 1
+    assert (await client.get("/api/unmatched", params={"ext": ".bin"})).json()["total"] == 1
+
+    body = {"action": "ignore", "filter": {"folder": str(old / "hacks")}}
+    assert (await client.post("/api/unmatched/bulk", json=body)).json() == {"count": 3}
+    assert (await client.get("/api/unmatched")).json()["total"] == 1
+    body = {"action": "forget", "filter": {"status": "ignored"}}
+    assert (await client.post("/api/unmatched/bulk", json=body)).json() == {"count": 3}
+    assert (old / "hacks" / "hack 0.gba").exists()  # forgetting leaves the file alone
+
+    thing = (await client.get("/api/unmatched")).json()["items"][0]
+    body = {"action": "delete", "ids": [thing["id"]]}
+    assert (await client.post("/api/unmatched/bulk", json=body)).json() == {"count": 1}
+    assert not (old / "other" / "thing.bin").exists()
+    assert (await client.get("/api/unmatched/summary")).json()["total"] == 0
