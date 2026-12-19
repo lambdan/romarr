@@ -3,6 +3,9 @@
 import asyncio
 import logging
 import re
+import time
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from pathlib import Path
 
 from romarr.tools import find_executable, gentle, tool_threads
@@ -14,6 +17,14 @@ SHEET_SUFFIXES = (".cue", ".gdi")
 
 class ChdError(Exception):
     pass
+
+
+# Set by a job that wants to follow chdman's own progress (0..1), eg unpacking a disc for a
+# download. Called at most once a second.
+progress_hook: ContextVar[Callable[[float], Awaitable[None]] | None] = ContextVar(
+    "chd_progress_hook", default=None
+)
+PROGRESS = re.compile(rb"(\d+(?:\.\d+)?)% complete")
 
 
 def sheet_has_tracks(name: str, data: bytes) -> bool:
@@ -36,17 +47,36 @@ async def _chdman(*args: str) -> str:
     proc = await asyncio.create_subprocess_exec(
         *gentle(exe, *args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
+    hook = progress_hook.get()
     try:
-        output, _ = await proc.communicate()
-    except asyncio.CancelledError:
-        proc.kill()
-        await proc.wait()
+        if hook is None:
+            output, _ = await proc.communicate()
+        else:
+            output = await _follow(proc, hook)
+    except BaseException:  # cancelled, or the hook raised (eg the job was cancelled)
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
         raise
     text = output.decode(errors="replace")
     if proc.returncode != 0:
         lines = [line for line in text.strip().splitlines() if line.strip()]
         raise ChdError(f"chdman {args[0]} failed: {lines[-1] if lines else proc.returncode}")
     return text
+
+
+async def _follow(proc: asyncio.subprocess.Process, hook) -> bytes:
+    """Read chdman's output to the end, passing its "12.3% complete" updates to hook."""
+    assert proc.stdout is not None
+    output = bytearray()
+    last = 0.0
+    while chunk := await proc.stdout.read(4096):
+        output += chunk
+        if time.monotonic() - last >= 1 and (found := PROGRESS.findall(chunk)):
+            last = time.monotonic()
+            await hook(float(found[-1]) / 100)
+    await proc.wait()
+    return bytes(output)
 
 
 async def create_cd(sheet: Path, out: Path) -> None:

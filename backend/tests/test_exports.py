@@ -1,5 +1,8 @@
+import asyncio
 import io
+import os
 import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -12,6 +15,7 @@ from romarr.api.exports import ExportRequest, encode_spec
 from romarr.exports.plan import ExportOptions, ExportSource
 from romarr.files import chd
 from romarr.importing.pipeline import work_root
+from romarr.jobs.downloads import prepared_dir
 
 ROMS = {
     "Alpha (USA)": blob("a-usa"),
@@ -271,3 +275,50 @@ async def test_single_game_download_unpacks_discs(client, tmp_path):
     assert files.read("Disc (USA).cue") == cue and files.read("Disc (USA).bin") == image
     tmp = work_root()
     assert not tmp.exists() or not any(p.name.startswith("download-") for p in tmp.iterdir())
+
+
+@pytest.mark.skipif(not chd.available(), reason="needs chdman")
+async def test_prepared_download_of_a_disc(client, tmp_path):
+    root = tmp_path / "roms"
+    root.mkdir()
+    await client.post("/api/libraries", json={"name": "Retro", "path": str(root)})
+    iso = blob("dvd-prepared", 2048 * 64)
+    await add_dat(client, make_dat("Sony - PlayStation 2", {"Dvd (USA)": [("Dvd (USA).iso", iso)]}))
+    await upload(client, ("d.iso", iso))
+    game = (await client.get("/api/romsets/1/games")).json()["items"][0]["id"]
+
+    r = await client.post(f"/api/games/{game}/prepare-download")
+    assert r.status_code == 202, r.text
+    job_id = r.json()["id"]
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{job_id}")).json()
+    assert job["status"] == "succeeded", job
+    assert job["result"]["files"] == ["Dvd (USA).iso"] and job["result"]["size"] == len(iso)
+
+    r = await client.get(f"/api/games/{game}/prepared/{job_id}")
+    assert r.status_code == 200 and r.content == iso
+    assert 'filename="Dvd (USA).iso"' in r.headers["content-disposition"]
+    assert (await client.get(f"/api/games/{game + 1}/prepared/{job_id}")).status_code == 404
+
+    # Removed an hour after it was ready; then the link says so.
+    folder = prepared_dir(job_id)
+    old = time.time() - 2 * 3600
+    os.utime(folder, (old, old))
+    r = await client.post("/api/jobs", json={"kind": "download.cleanup"})
+    await run_queued_jobs()
+    assert not folder.exists()
+    assert (await client.get(f"/api/games/{game}/prepared/{job_id}")).status_code == 410
+
+
+async def test_chdman_progress_is_followed():
+    seen = []
+
+    async def hook(fraction):
+        seen.append(fraction)
+
+    proc = await asyncio.create_subprocess_exec(
+        "printf", "Extracting, 12.5%% complete...\\rExtracting, 50.0%% complete...\\rdone\\n",
+        stdout=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    output = await chd._follow(proc, hook)
+    assert seen == [0.5] and output.endswith(b"done\n")

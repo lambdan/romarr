@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from starlette.background import BackgroundTask
 
+from romarr.api.jobs import JobOut, job_out
 from romarr.api.romsets import Ref
 from romarr.covers import KINDS, find_cover
 from romarr.db import SessionDep
@@ -30,7 +31,9 @@ from romarr.exports.zipstream import ZipStream, _chunks
 from romarr.files.ops import remove_stored
 from romarr.importing.matching import missing_roms, refresh_owned
 from romarr.importing.pipeline import work_root
-from romarr.models import Game, Romset, StoredFile, System
+from romarr.jobs import PRIORITY_USER, enqueue
+from romarr.jobs.downloads import prepared_dir
+from romarr.models import Game, Job, JobStatus, Romset, StoredFile, System
 from romarr.nointro import without_disc
 from romarr.settings import load_settings
 
@@ -189,11 +192,8 @@ async def download_game(
                 "Content-Disposition": _attachment(PurePosixPath(entry.path).name),
             },
         )
-    # The zip is named after the game: no need for a folder of the same name inside it.
-    tops = {e.path.split("/", 1)[0] for e in plan.entries}
-    entries = plan.entries
-    if len(tops) == 1 and all("/" in e.path for e in entries):
-        entries = [replace(e, path=e.path.split("/", 1)[1]) for e in entries]
+    paths = [e.path for e in plan.entries]
+    entries = [replace(e, path=_without_game_folder(e.path, paths)) for e in plan.entries]
     zs = ZipStream(entries)
     return StreamingResponse(
         zs.__aiter__(),
@@ -204,6 +204,66 @@ async def download_game(
             "Content-Disposition": _attachment(f"{game.name}.zip"),
         },
     )
+
+
+@router.post("/{game_id}/prepare-download", status_code=202)
+async def prepare_download(game_id: int, session: SessionDep) -> JobOut:
+    """Unpack the game (CHD/RVZ to .iso or .bin/.cue) in a job that reports progress; then
+    GET /api/games/{game_id}/prepared/{job_id} downloads it (for an hour)."""
+    game = await _get(session, game_id)
+    if not game.owned:
+        raise HTTPException(404, f"{game.name} isn't in the library")
+    job = await enqueue(session, "download.prepare", {"game_id": game.id}, PRIORITY_USER)
+    return job_out(job)
+
+
+@router.get("/{game_id}/prepared/{job_id}", response_model=None)
+async def download_prepared(
+    game_id: int, job_id: int, session: SessionDep
+) -> FileResponse | StreamingResponse:
+    job = await session.get(Job, job_id)
+    result = job.result if job else None
+    if (
+        job is None
+        or job.kind != "download.prepare"
+        or job.status != JobStatus.SUCCEEDED
+        or not result
+        or result.get("game_id") != game_id
+    ):
+        raise HTTPException(404, "No prepared download")
+    folder = prepared_dir(job_id)
+    if not await asyncio.to_thread(folder.is_dir):
+        raise HTTPException(410, "This download has expired: prepare it again")
+    files: list[str] = result["files"]
+    if len(files) == 1:
+        # FileResponse handles Range requests, so the browser can resume a big ISO.
+        return FileResponse(
+            folder / files[0],
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": _attachment(PurePosixPath(files[0]).name)},
+        )
+    entries = []
+    for f in files:
+        path = folder / f
+        size = (await asyncio.to_thread(path.stat)).st_size
+        entries.append(Entry(_without_game_folder(f, files), size, FileSource(path), game_id))
+    zs = ZipStream(entries)
+    return StreamingResponse(
+        zs.__aiter__(),
+        media_type="application/zip",
+        headers={
+            "Content-Length": str(zs.size),
+            "Content-Disposition": _attachment(f"{result['name']}.zip"),
+        },
+    )
+
+
+def _without_game_folder(path: str, paths: list[str]) -> str:
+    """The zip is named after the game: no need for a folder of the same name inside it."""
+    tops = {p.split("/", 1)[0] for p in paths}
+    if len(tops) == 1 and all("/" in p for p in paths):
+        return path.split("/", 1)[1]
+    return path
 
 
 async def _unpack(plan: Plan, work: Path, options: ExportOptions) -> list[Entry]:
