@@ -925,6 +925,9 @@ class Importer:
         c.message = "No game in any romset has this checksum"
         if self.queue_unmatched == "none" or (self.queue_unmatched == "loose" and c.extracted):
             return
+        if is_junk(c.path.name):
+            c.message = "Not a ROM (by its file type)"
+            return
         c.queued = True  # the Unmatched queue is checked again after DAT imports anyway
         keep_in_place = not c.extracted and self.source_kind != "upload"
         existing = await session.scalar(
@@ -1075,6 +1078,23 @@ class Importer:
                 shutil.move(path, target)
         except OSError:
             log.warning("Could not clean up %s", path, exc_info=True)
+
+
+# Files that come with ROM collections but are never ROMs: counted, never queued as Unmatched.
+JUNK_SUFFIXES = frozenset(
+    ".txt .nfo .diz .md .pdf .htm .html .url .lnk .log .ini .db .jpg .jpeg .png .gif .bmp .webp"
+    " .sfv .md5 .sha1 .torrent .par2".split()
+)
+JUNK_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
+
+
+def is_junk(name: str) -> bool:
+    lower = name.lower()
+    return (
+        lower in JUNK_NAMES
+        or lower.startswith("._")
+        or PurePosixPath(lower).suffix in JUNK_SUFFIXES
+    )
 
 
 def _size_or_zero(path: Path) -> int:

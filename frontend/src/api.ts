@@ -255,6 +255,19 @@ export interface UnmatchedPage {
   items: UnmatchedItem[]
 }
 
+export interface UnmatchedCount {
+  key: string
+  count: number
+  size: number
+}
+
+export interface UnmatchedSummary {
+  total: number
+  sources: UnmatchedCount[]
+  extensions: UnmatchedCount[]
+  folders: UnmatchedCount[]
+}
+
 export interface SearchHit {
   id: number
   name: string
