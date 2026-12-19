@@ -2,6 +2,7 @@ from romarr.jobs import (  # noqa: F401
     backups,
     builtin,
     dats,
+    downloads,
     exports,
     importing,
     library,

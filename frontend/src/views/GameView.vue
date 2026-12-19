@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { api, type GameDetail } from '../api'
+import { api, type GameDetail, type Job } from '../api'
 import { formatBytes } from '../format'
 
 const route = useRoute()
@@ -28,6 +28,59 @@ const unpackedLabel = computed(() => {
   if (files.some((f) => f.endsWith('.gdi'))) return 'Download uncompressed'
   return 'Download ISO'
 })
+// Unpacking a big disc takes minutes, so it runs as a job: progress here, then a Save link.
+// The job id is remembered per game, so leaving the page and coming back picks it up again.
+const prepared = ref<Job | null>(null)
+let prepareTimer: number | undefined
+const prepareKey = () => `romarr-prepared-${gameId.value}`
+const preparedUrl = computed(() =>
+  prepared.value?.status === 'succeeded' ? `/api/games/${gameId.value}/prepared/${prepared.value.id}` : null,
+)
+
+async function followPrepared(jobId: number) {
+  window.clearTimeout(prepareTimer)
+  try {
+    prepared.value = await api.get<Job>(`/jobs/${jobId}`)
+  } catch {
+    prepared.value = null // the job is gone (eg removed with the Activity history)
+    localStorage.removeItem(prepareKey())
+    return
+  }
+  const { status, finished_at } = prepared.value
+  if (status === 'queued' || status === 'running') {
+    prepareTimer = window.setTimeout(() => followPrepared(jobId), 1000)
+  } else if (status !== 'succeeded' || Date.now() - Date.parse(finished_at ?? '') > 55 * 60 * 1000) {
+    // Failed, cancelled, or removed by now (prepared files are kept for an hour).
+    if (status === 'succeeded') prepared.value = null
+    localStorage.removeItem(prepareKey())
+  }
+}
+
+async function prepareDownload() {
+  try {
+    const job = await api.post<Job>(`/games/${gameId.value}/prepare-download`)
+    localStorage.setItem(prepareKey(), String(job.id))
+    await followPrepared(job.id)
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+
+async function cancelPrepare() {
+  if (!prepared.value) return
+  await api.post(`/jobs/${prepared.value.id}/cancel`).catch(() => undefined)
+  await followPrepared(prepared.value.id)
+}
+
+function resumePrepared() {
+  window.clearTimeout(prepareTimer)
+  prepared.value = null
+  const saved = Number(localStorage.getItem(prepareKey()))
+  if (saved) followPrepared(saved)
+}
+
+onUnmounted(() => window.clearTimeout(prepareTimer))
+
 const googleUrl = computed(() => `https://www.google.com/search?q=${encodeURIComponent(game.value?.name ?? '')}`)
 
 const formatNames: Record<string, string> = { raw: 'Uncompressed', torrentzip: 'TorrentZip', chd: 'CHD', rvz: 'RVZ' }
@@ -50,8 +103,13 @@ async function setWanted(wanted: boolean) {
   }
 }
 
-watch(gameId, load)
-onMounted(load)
+function open() {
+  load()
+  resumePrepared()
+}
+
+watch(gameId, open)
+onMounted(open)
 </script>
 
 <template>
@@ -85,15 +143,49 @@ onMounted(load)
 
     <div class="d-flex flex-wrap gap-2 mb-3">
       <a v-if="game.owned" :href="`/api/games/${game.id}/download`" class="btn btn-primary" download>Download</a>
-      <a
-        v-if="game.owned && unpackedLabel"
-        :href="`/api/games/${game.id}/download?uncompressed=1`"
-        class="btn btn-outline-primary"
-        title="Unpacked from the CHD/RVZ first: a big disc takes a minute before the download starts"
-        download
-        >{{ unpackedLabel }}</a
-      >
+      <template v-if="game.owned && unpackedLabel">
+        <a v-if="preparedUrl" :href="preparedUrl" class="btn btn-success" download>
+          Save {{ unpackedLabel.replace('Download ', '') }}
+          <span v-if="prepared?.result?.size" class="small">({{ formatBytes(prepared.result.size as number) }})</span>
+        </a>
+        <button
+          v-else
+          type="button"
+          class="btn btn-outline-primary"
+          :disabled="prepared?.status === 'queued' || prepared?.status === 'running'"
+          title="Unpacks the CHD/RVZ first; a big disc takes a few minutes"
+          @click="prepareDownload"
+        >
+          {{ unpackedLabel }}
+        </button>
+      </template>
       <a :href="googleUrl" class="btn btn-outline-secondary" target="_blank" rel="noreferrer">Google</a>
+    </div>
+
+    <div v-if="prepared && (prepared.status === 'queued' || prepared.status === 'running')" class="mb-3">
+      <div class="d-flex justify-content-between align-items-center small mb-1">
+        <span>{{ prepared.status === 'queued' ? 'Starting…' : prepared.message || 'Unpacking…' }}</span>
+        <button type="button" class="btn btn-sm btn-link p-0" @click="cancelPrepare">Cancel</button>
+      </div>
+      <div
+        class="progress"
+        role="progressbar"
+        aria-label="Unpacking"
+        :aria-valuenow="Math.round((prepared.progress ?? 0) * 100)"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <div
+          class="progress-bar progress-bar-striped progress-bar-animated"
+          :style="{ width: `${Math.max(2, (prepared.progress ?? 0) * 100)}%` }"
+        ></div>
+      </div>
+    </div>
+    <div v-else-if="prepared?.status === 'succeeded'" class="small text-body-secondary mb-3">
+      Ready. The unpacked file is kept for an hour.
+    </div>
+    <div v-else-if="prepared?.status === 'failed'" class="alert alert-danger py-2 small">
+      Could not unpack: {{ prepared.error }}
     </div>
 
     <div class="form-check form-switch mb-3">
