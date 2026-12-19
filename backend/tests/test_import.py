@@ -428,3 +428,26 @@ async def test_inode_numbers_above_bigint_range(client, lib, monkeypatch):
     job = await upload(client, ("a.gba", ALPHA))
     assert job["result"]["games"] == 1 and job["result"]["failed"] == 0, job["result"]
     assert (await games(client))["Alpha (USA)"]["owned"]
+
+
+async def test_damaged_archive_fails_alone(client, lib):
+    await add_dat(
+        client,
+        make_dat(
+            GBA,
+            {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)], "Beta (USA)": [("Beta (USA).gba", BETA)]},
+        ),
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Beta (USA).gba", BETA)
+    data = bytearray(buf.getvalue())
+    start = 30 + len("Beta (USA).gba")  # compressed data follows the local header
+    data[start : start + 16] = b"\xff" * 16
+
+    job = await upload(client, ("broken.zip", bytes(data)), ("alpha.gba", ALPHA))
+    assert job["result"]["imported"] == 1 and job["result"]["failed"] == 1
+    history = (await client.get("/api/import/history")).json()["items"]
+    failed = [e for e in history if e["result"] == "failed"]
+    assert [e["name"] for e in failed] == ["broken.zip"]
+    assert failed[0]["message"]

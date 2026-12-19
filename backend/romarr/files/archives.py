@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -137,7 +138,7 @@ def extract(archive: Path, dest: Path, only: set[str] | None = None) -> list[Pat
     if archive.suffix.lower() == ".zip":
         try:
             return sorted(_extract_zip(archive, dest, only))
-        except (zipfile.BadZipFile, NotImplementedError):
+        except (zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError):
             # Unsupported compression (eg Deflate64) or damaged: let 7-Zip try.
             shutil.rmtree(dest, ignore_errors=True)
             dest.mkdir(parents=True)

@@ -123,6 +123,22 @@ async def test_repack_chd_to_raw_keeps_original_cue(client, lib):
     assert (await games(client))["Disc (USA)"]["owned"]
 
 
+async def test_verify_keeps_unreadable_files(client, lib, monkeypatch):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+    await upload(client, ("a.gba", ALPHA))
+
+    def io_error(_path):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("romarr.jobs.library.sha1_file", io_error)
+    job = await run(client, "POST", "/api/romsets/1/verify")
+    assert job["result"]["unreadable"] == 1 and job["result"]["damaged"] == 0
+    assert "Alpha (USA).gba" in job["result"]["problems"][0]
+    assert (await games(client))["Alpha (USA)"]["owned"]
+    assert recycled(lib) == []
+
+
 async def test_verify_finds_bitrot(client, lib):
     await add_dat(
         client,
