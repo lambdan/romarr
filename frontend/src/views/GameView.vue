@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, type GameDetail, type Job } from '../api'
@@ -87,7 +88,7 @@ const formatNames: Record<string, string> = { raw: 'Uncompressed', torrentzip: '
 
 async function deleteFiles() {
   if (!game.value) return
-  if (!confirm(`Move the files of "${game.value.name}" to the recycle bin?`)) return
+  if (!await ask(`Move the files of "${game.value.name}" to the recycle bin?`)) return
   try {
     game.value = await api.delete<GameDetail>(`/games/${gameId.value}/files`)
   } catch (e) {

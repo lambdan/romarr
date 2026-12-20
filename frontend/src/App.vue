@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { api, type UnmatchedPage } from './api'
 import { usePolling } from './polling'
+import DialogHost from './components/DialogHost.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -50,6 +51,7 @@ watch(
 </script>
 
 <template>
+  <DialogHost />
   <main v-if="route.meta.bare" class="content mx-auto"><RouterView /></main>
   <div v-else class="d-flex flex-wrap min-vh-100">
     <nav class="sidebar" aria-label="Main">

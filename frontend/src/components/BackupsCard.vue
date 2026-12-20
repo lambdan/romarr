@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { onMounted, ref } from 'vue'
 import { api, uploadBackup, type Backup, type BackupDetails, type Job } from '../api'
 import { formatBytes, formatTime } from '../format'
@@ -35,7 +36,7 @@ async function backupNow() {
 }
 
 async function remove(b: Backup) {
-  if (!confirm(`Delete ${b.name}?`)) return
+  if (!await ask(`Delete ${b.name}?`)) return
   await api.delete(`/backups/${encodeURIComponent(b.name)}`)
   await load()
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask, askText } from '../dialog'
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, type GameCollection, type GameFilter, type GamePage, type Job, type Romset, type StorageFormat } from '../api'
@@ -144,7 +145,7 @@ async function addToCollection(event: Event) {
   select.value = ''
   try {
     if (id === null) {
-      const name = prompt('Name of the new collection')
+      const name = await askText('Name of the new collection')
       if (!name) return
       id = (await api.post<GameCollection>('/collections', { name })).id
     }
@@ -184,7 +185,7 @@ async function libraryChanged(message: string) {
 
 async function remove() {
   if (!romset.value) return
-  if (!confirm(`Remove "${romset.value.name}" and its game list from romArr? Files on disk are not touched.`)) return
+  if (!await ask(`Remove "${romset.value.name}" and its game list from romArr? Files on disk are not touched.`)) return
   try {
     await api.delete(`/romsets/${romsetId.value}`)
     router.push('/')

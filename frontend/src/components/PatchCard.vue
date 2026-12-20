@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, type Job, type PatchGameRef, type RomPatch, type Romset, type SearchResult } from '../api'
@@ -58,7 +59,7 @@ async function applyPatch() {
 }
 
 async function remove() {
-  if (!confirm(`Delete the patch ${props.patch.name}? A game made with it stays.`)) return
+  if (!await ask(`Delete the patch ${props.patch.name}? A game made with it stays.`)) return
   await api.delete(`/patches/${props.patch.id}`)
   emit('changed')
 }
