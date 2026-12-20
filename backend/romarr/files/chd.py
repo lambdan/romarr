@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
 
-from romarr.tools import find_executable, gentle, tool_threads
+from romarr.tools import failure_reason, find_executable, gentle, tool_threads
 
 log = logging.getLogger(__name__)
 
@@ -60,8 +60,7 @@ async def _chdman(*args: str) -> str:
         raise
     text = output.decode(errors="replace")
     if proc.returncode != 0:
-        lines = [line for line in text.strip().splitlines() if line.strip()]
-        raise ChdError(f"chdman {args[0]} failed: {lines[-1] if lines else proc.returncode}")
+        raise ChdError(f"chdman {args[0]} failed: {failure_reason(text, proc.returncode)}")
     return text
 
 
