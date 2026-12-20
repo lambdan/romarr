@@ -74,6 +74,41 @@ async def test_rename_after_dat_update(client, lib):
     assert (await client.get("/api/romsets/2/renames")).json()["total"] == 0
 
 
+async def test_rename_tracks_sharing_a_checksum(client, lib):
+    """Silent audio tracks of a CD share a checksum: each keeps its own track number."""
+    data, silence = blob("tracks-data"), bytes(4096)
+
+    def tracks(game: str) -> dict:
+        return {
+            game: [
+                (f"{game} (Track {n}).bin", b) for n, b in ((1, data), (2, silence), (3, silence))
+            ]
+        }
+
+    await add_dat(client, make_dat("Tracks", tracks("Disc (USA)")))
+    await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+    await upload(client, *((f"t{n}.bin", b) for n, b in ((1, data), (2, silence), (3, silence))))
+    folder = lib / "Tracks" / "Disc (USA)"
+    assert sorted(p.name for p in folder.iterdir()) == [
+        f"Disc (USA) (Track {n}).bin" for n in (1, 2, 3)
+    ]
+    assert (await client.get("/api/romsets/1/renames")).json()["total"] == 0
+
+    await add_dat(client, make_dat("Tracks", tracks("Disc (Europe)"), "2"))
+    plan = (await client.get("/api/romsets/1/renames")).json()
+    moves = {m["from"]: m["to"] for m in plan["items"][0]["moves"]}
+    assert moves == {
+        f"Tracks/Disc (USA)/Disc (USA) (Track {n}).bin": f"Tracks/Disc (Europe)/Disc (Europe) (Track {n}).bin"
+        for n in (1, 2, 3)
+    }
+    await run(client, "POST", "/api/romsets/1/renames", json={})
+    assert sorted(p.name for p in (lib / "Tracks" / "Disc (Europe)").iterdir()) == [
+        f"Disc (Europe) (Track {n}).bin" for n in (1, 2, 3)
+    ]
+    assert (await games(client))["Disc (Europe)"]["owned"]
+    assert (await client.get("/api/romsets/1/renames")).json()["total"] == 0
+
+
 async def test_repack_to_raw_and_back(client, lib):
     await add_dat(
         client,
