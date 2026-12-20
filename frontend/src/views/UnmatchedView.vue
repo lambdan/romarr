@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, type Romset, type UnmatchedItem, type UnmatchedPage, type UnmatchedSummary } from '../api'
@@ -153,10 +154,10 @@ async function bulk(action: BulkAction) {
   const what = ids ? `${count.toLocaleString()} selected file(s)` : `all ${count.toLocaleString()} file(s) shown`
   if (
     action === 'delete' &&
-    !confirm(`Delete ${what} from disk? Files found in your own folders are deleted there too.`)
+    !await ask(`Delete ${what} from disk? Files found in your own folders are deleted there too.`)
   )
     return
-  if (action === 'forget' && !ids && !confirm(`Forget ${what}? The files stay where they are.`)) return
+  if (action === 'forget' && !ids && !await ask(`Forget ${what}? The files stay where they are.`)) return
   try {
     const r = await api.post<{ count: number }>(
       '/unmatched/bulk',
@@ -172,7 +173,7 @@ async function bulk(action: BulkAction) {
 }
 
 async function act(item: UnmatchedItem, action: 'ignore' | 'restore' | 'delete') {
-  if (action === 'delete' && !confirm(`Delete ${item.name} from disk?`)) return
+  if (action === 'delete' && !await ask(`Delete ${item.name} from disk?`)) return
   try {
     if (action === 'delete') await api.delete(`/unmatched/${item.id}`)
     else await api.post(`/unmatched/${item.id}/${action}`, {})

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { computed, onMounted, ref } from 'vue'
 import { api, type ExportOptions, type GameCollection, type Romset, type SyncProfile } from '../api'
 import { formatBytes, formatTime } from '../format'
@@ -73,7 +74,7 @@ async function save() {
 }
 
 async function remove(p: SyncProfile) {
-  if (!confirm(`Delete the sync profile "${p.name}"? Nothing on devices is touched.`)) return
+  if (!await ask(`Delete the sync profile "${p.name}"? Nothing on devices is touched.`)) return
   await api.delete(`/sync/${p.id}`)
   await load()
 }

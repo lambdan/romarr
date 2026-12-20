@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { ref } from 'vue'
 import { api, type Job } from '../api'
 import { formatBytes, formatTime } from '../format'
@@ -65,7 +66,7 @@ async function cleanup(job: Job, what: 'duplicates' | 'imported') {
     what === 'duplicates'
       ? `Delete ${info.files} files (${formatBytes(info.bytes)}) that only held games you already had?`
       : `Delete ${info.files} files (${formatBytes(info.bytes)}) whose contents are now in the library?`
-  if (!confirm(`${text}\n\nThis deletes them from ${result(job)?.path}; it can't be undone.`)) return
+  if (!await ask(`${text}\n\nThis deletes them from ${result(job)?.path}; it can't be undone.`)) return
   try {
     await api.post(`/import/bulk/${job.id}/cleanup`, { what })
     window.setTimeout(load, 1500)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import BackupsCard from '../components/BackupsCard.vue'
 import SecurityCard from '../components/SecurityCard.vue'
 import { onMounted, ref } from 'vue'
@@ -59,7 +60,7 @@ async function scanLibrary(library: Library) {
 }
 
 async function removeLibrary(library: Library) {
-  if (!confirm(`Remove the library "${library.name}" from romArr? Files on disk are not touched.`)) return
+  if (!await ask(`Remove the library "${library.name}" from romArr? Files on disk are not touched.`)) return
   try {
     await api.delete(`/libraries/${library.id}`)
     await loadLibraries()

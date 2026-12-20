@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, type CollectionRules, type GameCollection, type Romset } from '../api'
@@ -46,7 +47,7 @@ async function removeGame(gameId: number) {
 }
 
 async function remove() {
-  if (!collection.value || !confirm(`Delete the collection "${collection.value.name}"? Games and files stay.`)) return
+  if (!collection.value || !await ask(`Delete the collection "${collection.value.name}"? Games and files stay.`)) return
   await api.delete(`/collections/${id.value}`)
   router.push('/collections')
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { onMounted, ref } from 'vue'
 import { api } from '../api'
 
@@ -34,7 +35,7 @@ async function savePassword(remove = false) {
 }
 
 async function regenerate() {
-  if (!confirm('Make a new API key? Scripts using the old one stop working.')) return
+  if (!await ask('Make a new API key? Scripts using the old one stop working.')) return
   apiKey.value = (await api.post<{ api_key: string }>('/auth/key')).api_key
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ask } from '../dialog'
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, type Library, type Romset, type SystemStatus } from '../api'
@@ -131,7 +132,7 @@ async function deleteSelected() {
   if (withFiles.length)
     text += `\n\n${withFiles.length} of them have files on disk (${formatBytes(bytes)}). The files stay in their folders, untouched.`
   else text += '\n\nNone of them have files on disk.'
-  if (!confirm(text)) return
+  if (!await ask(text)) return
   deleting.value = true
   error.value = null
   try {
