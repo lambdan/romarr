@@ -1,10 +1,15 @@
 """Detection of the external tools romArr shells out to."""
 
 import asyncio
+import logging
 import os
+import shlex
 import shutil
 import signal
+import time
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 # Tool name -> executable names to look for, in order. Debian's 7zip package installs 7-Zip
 # as `7z`; upstream uses `7zz`.
@@ -46,6 +51,25 @@ def gentle(*cmd: str) -> list[str]:
     if nice := shutil.which("nice"):
         prefix += [nice, "-n", "10"]
     return [*prefix, *cmd]
+
+
+def tool_started(cmd: list[str]) -> float:
+    """Log a tool's command line before it runs; returns the start time for tool_finished."""
+    log.info("Running %s", shlex.join(_without_gentle(cmd)))
+    return time.monotonic()
+
+
+def tool_finished(cmd: list[str], returncode: int | None, started: float) -> None:
+    name = os.path.basename(_without_gentle(cmd)[0])
+    elapsed = time.monotonic() - started
+    level = logging.INFO if returncode == 0 else logging.WARNING
+    log.log(level, "%s finished in %.1f s (%s)", name, elapsed, failure_reason("", returncode))
+
+
+def _without_gentle(cmd: list[str]) -> list[str]:
+    """cmd without the ionice/nice prefix gentle() adds."""
+    prefix = gentle()
+    return cmd[len(prefix) :] if cmd[: len(prefix)] == prefix else cmd
 
 
 def failure_reason(output: str, returncode: int | None) -> str:

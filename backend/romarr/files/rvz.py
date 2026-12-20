@@ -8,7 +8,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from romarr.tools import failure_reason, find_executable, gentle
+from romarr.tools import failure_reason, find_executable, gentle, tool_finished, tool_started
 
 log = logging.getLogger(__name__)
 
@@ -33,8 +33,10 @@ async def _run(*args: str) -> str:
         raise RvzError("dolphin-tool is not installed")
     # dolphin-tool wants a "user folder" for temporary files; keep it out of $HOME.
     user = str(Path(tempfile.gettempdir()) / "romarr-dolphin")
+    cmd = gentle(exe, args[0], "-u", user, *args[1:])
+    started = tool_started(cmd)
     proc = await asyncio.create_subprocess_exec(
-        *gentle(exe, args[0], "-u", user, *args[1:]),
+        *cmd,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )  # fmt: skip
     try:
@@ -43,6 +45,7 @@ async def _run(*args: str) -> str:
         proc.kill()
         await proc.wait()
         raise
+    tool_finished(cmd, proc.returncode, started)
     text = output.decode(errors="replace")
     if proc.returncode != 0:
         raise RvzError(f"dolphin-tool {args[0]} failed: {failure_reason(text, proc.returncode)}")

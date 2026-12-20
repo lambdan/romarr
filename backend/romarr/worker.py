@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from romarr import memory
 from romarr.db import get_sessionmaker
 from romarr.jobs import (
     PRIORITY_SCHEDULED,
@@ -29,6 +30,8 @@ from romarr.settings import load_settings
 
 log = logging.getLogger(__name__)
 
+STATUS_SECONDS = 300
+
 
 class Worker:
     def __init__(
@@ -40,6 +43,7 @@ class Worker:
         self._poll_seconds = poll_seconds
         self._tasks: dict[asyncio.Task[None], Slot] = {}
         self._last_scheduled: dict[str, float] = {}
+        self._last_status = 0.0
 
     @property
     def running(self) -> int:
@@ -187,6 +191,7 @@ class Worker:
                 async with self._sessionmaker() as session:
                     concurrency = (await load_settings(session)).worker_concurrency
                 await self.fill(concurrency)
+                self.log_status()
             except Exception:
                 log.exception("Worker loop error")
             try:
@@ -194,6 +199,15 @@ class Worker:
             except TimeoutError:
                 pass
         await self.shutdown()
+
+    def log_status(self, every: float = STATUS_SECONDS) -> None:
+        """While jobs run, note now and then how many and how much memory is in use, so a
+        slow job or a leak can be told from the log."""
+        now = time.monotonic()
+        if not self._tasks or now - self._last_status < every:
+            return
+        self._last_status = now
+        log.info("%d job(s) running; memory: %s", len(self._tasks), memory.summary() or "unknown")
 
     async def shutdown(self) -> None:
         tasks = list(self._tasks)

@@ -8,7 +8,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from romarr.tools import find_executable, gentle, tool_threads
+from romarr.tools import find_executable, gentle, tool_finished, tool_started, tool_threads
 
 ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
 CHUNK = 1024 * 1024
@@ -110,12 +110,10 @@ def _extract_7z(archive: Path, dest: Path) -> list[Path]:
         raise ArchiveError(f"7-Zip is needed to open {archive.name}")
     # -p- : never prompt for a password (fails instead); -snl is not given, so symlinks are
     # extracted as plain files by default on Linux builds, and we drop links below anyway.
-    proc = subprocess.run(
-        gentle(exe, "x", "-y", "-p-", f"-mmt{tool_threads()}", f"-o{dest}", "--", str(archive)),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    cmd = gentle(exe, "x", "-y", "-p-", f"-mmt{tool_threads()}", f"-o{dest}", "--", str(archive))
+    started = tool_started(cmd)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    tool_finished(cmd, proc.returncode, started)
     if proc.returncode != 0:
         lines = (proc.stderr or proc.stdout).strip().splitlines()
         raise ArchiveError(f"Could not extract {archive.name}: {lines[-1] if lines else 'error'}")
