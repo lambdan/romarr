@@ -2,7 +2,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, uploadFiles, type AppSettings, type Job } from '../api'
-import BulkScans from '../components/BulkScans.vue'
 import ImportHistory from '../components/ImportHistory.vue'
 import { formatBytes } from '../format'
 
@@ -124,6 +123,10 @@ onUnmounted(() => window.clearTimeout(timer))
         Checked every {{ settings?.import_scan_minutes ?? 1 }} minute(s). A file is picked up once it hasn't
         changed for 30 seconds. Change folders in <RouterLink to="/settings">Settings</RouterLink>.
       </p>
+      <p class="small text-body-secondary mb-2">
+        An old collection can go in as it is, archives and junk included: only archive members that match a game are
+        extracted, and what matches nothing is checked again whenever a DAT is added.
+      </p>
       <ul v-if="settings?.import_folders.length" class="mb-0 small">
         <li v-for="f in settings.import_folders" :key="f.path">
           <span class="font-monospace">{{ f.path }}</span> ·
@@ -133,8 +136,6 @@ onUnmounted(() => window.clearTimeout(timer))
       <p v-else class="small mb-0">No import folders.</p>
     </div>
   </section>
-
-  <BulkScans />
 
   <h2 class="h5">Recent imports</h2>
   <ImportHistory :limit="50" />

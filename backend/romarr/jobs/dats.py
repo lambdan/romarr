@@ -85,7 +85,7 @@ async def _rematch_unmatched(ctx: JobContext) -> None:
         )
         if waiting:
             await enqueue(session, "unmatched.rematch", {}, PRIORITY_USER)
-        # Files earlier bulk scans couldn't match (one check queued at a time is enough).
+        # Files in import folders that matched nothing (one check queued at a time is enough).
         seen = await session.scalar(select(exists().where(SeenFile.id.is_not(None))))
         queued = await session.scalar(
             select(

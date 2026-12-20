@@ -7,7 +7,7 @@ whatever layout your device wants. Runs fully offline in Docker.
 romArr does not download ROMs. It assumes you dump your own cartridges and discs.
 
 **Status:** early development. Working: DAT import (No-Intro, Redump, daily packs), importing
-ROMs by upload, import folder or bulk scan (TorrentZip, CHD, hardlinks, recycle bin), library
+ROMs by upload or import folder (TorrentZip, CHD, hardlinks, recycle bin), library
 scans, collections, 1G1R and exports (browser zip or folder; Analogue Pocket and RetroArch
 layouts), sync profiles for SD cards and devices, patches (IPS/BPS/UPS/xdelta), cover art,
 bitrot checks, DAT-update renames, repacks, backups, and an optional password with an API key.
@@ -44,8 +44,9 @@ Then open http://localhost:6464.
    pack zip) and upload them. Redump: download the DAT for each system from redump.org. Each
    DAT becomes a romset; uploading a newer DAT of the same name updates it.
 2. **Import ROMs.** Drop files (zips, 7z, rar, CHDs, bin/cue…) in the `import` folder and they
-   are matched and imported within a minute. Or upload them on the Import page, or mount an old
-   collection and run a bulk scan (it leaves the source alone and can clean up afterwards).
+   are matched and imported within a minute. Or upload them on the Import page. An old
+   collection can be copied or mounted into the import folder as it is (files are left in
+   place by default).
 3. **Look around.** The Overview shows how complete each romset is. Files that match nothing
    wait in Unmatched. Activity shows what ran.
 4. **Export** a romset or collection: a zip in the browser, or a folder (eg for the Analogue

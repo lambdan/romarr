@@ -15,7 +15,7 @@ COUNTERS = {
     "hardlinks_made": "Hardlinks made",
     "bytes_saved_hardlinks": "Space saved by hardlinks",
     "files_adopted": "Files adopted from library folders",
-    "files_cleaned": "Files cleaned up after bulk scans",
+    "files_cleaned": "Files cleaned up",
     "bytes_cleaned": "Space freed by cleanups",
     "files_verified": "Files verified",
     "bytes_verified": "Data verified",
