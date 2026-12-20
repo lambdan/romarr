@@ -53,6 +53,13 @@ async function cancel(job: Job) {
 }
 
 usePolling(load, 2000)
+
+// Job history is collapsed unless this browser left it open.
+const showJobs = ref(localStorage.getItem('activity.showJobs') === '1')
+function toggleJobs(event: Event) {
+  showJobs.value = (event.target as HTMLDetailsElement).open
+  localStorage.setItem('activity.showJobs', showJobs.value ? '1' : '0')
+}
 </script>
 
 <template>
@@ -97,7 +104,12 @@ usePolling(load, 2000)
     </div>
   </div>
 
-  <h2 class="h5 mt-4">History</h2>
+  <h2 class="h5 mt-4">Import history</h2>
+  <p class="small text-body-secondary">Every file romArr has looked at, and what became of it.</p>
+  <ImportHistory :limit="100" />
+
+  <details class="mt-4" :open="showJobs" @toggle="toggleJobs">
+    <summary class="h5 mb-3">Job history</summary>
   <p v-if="!history.length" class="text-body-secondary">No finished jobs yet.</p>
   <div v-else class="table-responsive">
     <table class="table align-middle">
@@ -124,8 +136,5 @@ usePolling(load, 2000)
       </tbody>
     </table>
   </div>
-
-  <h2 class="h5 mt-4">Import history</h2>
-  <p class="small text-body-secondary">Every file romArr has looked at, and what became of it.</p>
-  <ImportHistory :limit="100" />
+  </details>
 </template>
