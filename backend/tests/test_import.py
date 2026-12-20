@@ -494,3 +494,30 @@ async def test_unmatched_filters_summary_and_bulk(client, lib, tmp_path):
     assert (await client.post("/api/unmatched/bulk", json=body)).json() == {"count": 1}
     assert not (old / "other" / "thing.bin").exists()
     assert (await client.get("/api/unmatched/summary")).json()["total"] == 0
+
+
+async def test_each_file_is_recorded_as_soon_as_its_game_is_done(client, lib, monkeypatch):
+    from romarr.importing.pipeline import Importer
+    from romarr.models import ImportEvent
+
+    await add_dat(
+        client,
+        make_dat(
+            GBA,
+            {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)], "Beta (USA)": [("Beta (USA).gba", BETA)]},
+        ),
+    )
+    recorded_before: list[list[str]] = []
+    original = Importer._import_game
+
+    async def spy(self, session, game_id, matches):
+        async with get_sessionmaker()() as s:
+            recorded_before.append(list(await s.scalars(select(ImportEvent.name))))
+        await original(self, session, game_id, matches)
+
+    monkeypatch.setattr(Importer, "_import_game", spy)
+    job = await upload(client, ("alpha.gba", ALPHA), ("beta.gba", BETA), ("junk.bin", blob("x")))
+    assert job["result"]["imported"] == 2
+    # The unmatched file is recorded before any game; the first game before the second.
+    assert sorted(recorded_before[0]) == ["junk.bin"]
+    assert len(recorded_before[1]) == 2

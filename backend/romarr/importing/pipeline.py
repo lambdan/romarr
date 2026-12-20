@@ -379,7 +379,7 @@ class Importer:
                     c.set(ImportResult.FAILED, None, f"Could not read {c.name}: {exc}")
                     continue
                 done += c.hashes.size
-            await session.commit()
+                await session.commit()  # the checksum cache, so a restart doesn't hash again
 
             candidates = [c for c in candidates if c.hashes is not None]
             matches = await find_roms(session, [c.hashes for c in candidates if c.hashes])
@@ -390,15 +390,20 @@ class Importer:
             for c in candidates:
                 for rom in c.matches:
                     by_game[rom.game_id].append((rom, c))
+            # Each source is finished (history, unmatched queue, the folder's "after" setting)
+            # as soon as every game it matched is done, so a restart doesn't redo it.
+            waiting: dict[Source, set[int]] = {
+                s: {r.game_id for c in s.candidates for r in c.matches} for s in sources
+            }
+            await self._finish_ready(session, waiting)
             game_ids = sorted(by_game)
             for i, gid in enumerate(game_ids):
-                await self.progress(0.7 + 0.3 * i / max(len(game_ids), 1), None)
+                name = by_game[gid][0][1].name
+                await self.progress(0.7 + 0.3 * i / max(len(game_ids), 1), f"Importing {name}")
                 await self._import_game(session, gid, by_game[gid])
-
-            for c in candidates:
-                if c.result is None:
-                    await self._unmatched(session, c)
-            await self._finish_sources(session, sources)
+                for pending in waiting.values():
+                    pending.discard(gid)
+                await self._finish_ready(session, waiting)
         return self.summary
 
     # -- expanding sources ---------------------------------------------------------------
@@ -961,6 +966,16 @@ class Importer:
                 )
             )
         await session.commit()
+
+    async def _finish_ready(self, session: AsyncSession, waiting: dict[Source, set[int]]) -> None:
+        ready = [source for source, pending in waiting.items() if not pending]
+        for source in ready:
+            del waiting[source]
+            for c in source.candidates:
+                if c.result is None and c.hashes is not None:
+                    await self._unmatched(session, c)
+        if ready:
+            await self._finish_sources(session, ready)
 
     async def _finish_sources(self, session: AsyncSession, sources: list[Source]) -> None:
         handled = {ImportResult.IMPORTED, ImportResult.PARTIAL, ImportResult.DUPLICATE}
