@@ -1,5 +1,3 @@
-
-
 def test_failure_reason_names_the_signal():
     from romarr.tools import failure_reason
 
