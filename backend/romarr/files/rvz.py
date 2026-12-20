@@ -8,7 +8,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from romarr.tools import find_executable, gentle
+from romarr.tools import failure_reason, find_executable, gentle
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +45,7 @@ async def _run(*args: str) -> str:
         raise
     text = output.decode(errors="replace")
     if proc.returncode != 0:
-        lines = [line for line in text.strip().splitlines() if line.strip()]
-        raise RvzError(f"dolphin-tool {args[0]} failed: {lines[-1] if lines else proc.returncode}")
+        raise RvzError(f"dolphin-tool {args[0]} failed: {failure_reason(text, proc.returncode)}")
     return text
 
 

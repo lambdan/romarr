@@ -3,6 +3,7 @@
 import asyncio
 import os
 import shutil
+import signal
 from typing import Any
 
 # Tool name -> executable names to look for, in order. Debian's 7zip package installs 7-Zip
@@ -45,6 +46,22 @@ def gentle(*cmd: str) -> list[str]:
     if nice := shutil.which("nice"):
         prefix += [nice, "-n", "10"]
     return [*prefix, *cmd]
+
+
+def failure_reason(output: str, returncode: int | None) -> str:
+    """Why a tool failed: its last line of output, and how it exited. A tool killed by a
+    signal (eg SIGKILL from the out-of-memory killer) prints nothing, so its last line is
+    just progress; the exit status is the only clue."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if returncode is not None and returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        status = f"killed by {name}" + (" (out of memory?)" if name == "SIGKILL" else "")
+    else:
+        status = f"exit code {returncode}"
+    return f"{lines[-1]} ({status})" if lines else status
 
 
 async def detect_tool(name: str, args: list[str] | None = None) -> dict[str, Any]:
