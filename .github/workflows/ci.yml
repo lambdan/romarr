@@ -88,6 +88,10 @@ jobs:
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           # Pull requests load the image to run the tests in it (below).
           load: ${{ github.event_name == 'pull_request' }}
+          # Reuse layers between runs (the apt layers with dolphin-emu are big and slow under
+          # QEMU on arm64); a code-only change rebuilds just the last layers.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       # The tests again, inside the image that ships: its tools (dolphin-tool for RVZ, which
       # Ubuntu doesn't package) and its Python.
       - if: github.event_name == 'pull_request'
