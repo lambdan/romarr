@@ -462,8 +462,12 @@ async def test_unmatched_filters_summary_and_bulk(client, lib, tmp_path):
     (old / "other" / "thing.bin").write_bytes(blob("thing"))
     (old / "other" / "readme.txt").write_bytes(b"not a rom")
     (old / "other" / "cover.jpg").write_bytes(blob("cover"))
-    r = await client.post("/api/import/bulk", json={"path": str(old), "queue_unmatched": True})
-    assert r.status_code == 202
+    for p in old.rglob("*"):
+        os.utime(p, (time.time() - 120,) * 2)
+    settings = (await client.get("/api/settings")).json()
+    settings["import_folders"] = [{"path": str(old), "after": "leave"}]
+    assert (await client.put("/api/settings", json=settings)).status_code == 200
+    assert (await client.post("/api/import/scan")).status_code == 202
     await run_queued_jobs()
 
     s = (await client.get("/api/unmatched/summary")).json()
@@ -473,7 +477,7 @@ async def test_unmatched_filters_summary_and_bulk(client, lib, tmp_path):
         str(old / "other"): 1,
     }
     assert {e["key"]: e["count"] for e in s["extensions"]} == {".gba": 3, ".bin": 1}
-    assert [c["key"] for c in s["sources"]] == ["bulk_scan"]
+    assert [c["key"] for c in s["sources"]] == ["import_folder"]
 
     page = (await client.get("/api/unmatched", params={"folder": str(old / "hacks")})).json()
     assert page["total"] == 3

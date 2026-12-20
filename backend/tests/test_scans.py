@@ -34,7 +34,16 @@ async def run_job(client, response) -> dict:
     return job
 
 
-async def test_bulk_scan_prematches_archives_and_cleans_up(client, lib, tmp_path):
+async def scan_folder(client, folder: Path) -> dict:
+    """Make folder the import folder (leaving files in place) and check it now."""
+    age(*folder.rglob("*"))
+    settings = (await client.get("/api/settings")).json()
+    settings["import_folders"] = [{"path": str(folder), "after": "leave"}]
+    assert (await client.put("/api/settings", json=settings)).status_code == 200
+    return await run_job(client, await client.post("/api/import/scan"))
+
+
+async def test_import_folder_prematches_archives(client, lib, tmp_path):
     await add_dat(client, make_dat(GBA, {
         "Alpha (USA)": [("Alpha (USA).gba", ALPHA)],
         "Beta (USA)": [("Beta (USA).gba", BETA)],
@@ -47,60 +56,20 @@ async def test_bulk_scan_prematches_archives_and_cleans_up(client, lib, tmp_path
         zf.writestr("Alpha.gba", ALPHA)
     with zipfile.ZipFile(old / "mixed.zip", "w") as zf:
         zf.writestr("beta copy.gba", BETA)
-        zf.writestr("readme.txt", b"junk " * 100)
+        zf.writestr("hack.gba", blob("hack"))
     (old / "beta.gba").write_bytes(BETA)
     (old / "junk.bin").write_bytes(blob("junk"))
 
-    job = await run_job(client, await client.post("/api/import/bulk", json={"path": str(old)}))
-    r = job["result"]
+    r = (await scan_folder(client, old))["result"]
     assert r["games"] == 1  # Alpha
     assert r["duplicates"] == 2  # beta.gba and the copy inside mixed.zip
-    assert r["unmatched"] == 2  # junk.bin, and readme.txt (never extracted)
-    assert r["sources"] == 4
+    assert r["unmatched"] == 2  # junk.bin, and hack.gba (never extracted)
     assert (lib / GBA / "Alpha (USA).zip").exists()
-    assert (await client.get("/api/unmatched")).json()["total"] == 0  # not queued by default
-    # beta.gba holds only a duplicate; Alpha.zip was imported. mixed.zip has junk too.
-    assert r["cleanup"]["duplicates"]["files"] == 1
-    assert r["cleanup"]["imported"]["files"] == 2
-    assert all(p.exists() for p in old.rglob("*"))  # nothing deleted by the scan itself
-
-    await run_job(
-        client,
-        await client.post(f"/api/import/bulk/{job['id']}/cleanup", json={"what": "duplicates"}),
-    )
-    assert not (old / "beta.gba").exists() and (old / "GBA" / "Alpha.zip").exists()
-    await run_job(
-        client,
-        await client.post(f"/api/import/bulk/{job['id']}/cleanup", json={"what": "imported"}),
-    )
-    assert not (old / "GBA").exists()  # emptied folder removed
-    assert (old / "mixed.zip").exists() and (old / "junk.bin").exists()
-
-    scan = (await client.get(f"/api/jobs/{job['id']}")).json()
-    assert scan["result"]["cleaned"]["duplicates"]["files"] == 1
-    stats = (await client.get("/api/stats")).json()
-    counters = {c["key"]: c["value"] for c in stats["counters"]}
-    assert counters["files_cleaned"] == 2 and counters["games_imported"] == 2
-
-
-async def test_bulk_scan_rejects_library_and_missing_paths(client, lib, tmp_path):
-    assert (await client.post("/api/import/bulk", json={"path": str(lib / "x")})).status_code == 400
-    assert (
-        await client.post("/api/import/bulk", json={"path": str(tmp_path / "nope")})
-    ).status_code == 400
-    assert (await client.post("/api/import/bulk", json={"path": "relative"})).status_code == 400
-
-
-async def test_bulk_scan_can_queue_unmatched(client, lib, tmp_path):
-    old = tmp_path / "old"
-    old.mkdir()
-    (old / "hack.gba").write_bytes(blob("hack"))
-    await run_job(
-        client,
-        await client.post("/api/import/bulk", json={"path": str(old), "queue_unmatched": True}),
-    )
+    # Loose files that match nothing are queued where they are; archive members aren't
+    # copied out of their archive.
     items = (await client.get("/api/unmatched")).json()["items"]
-    assert [i["path"] for i in items] == [str(old / "hack.gba")]
+    assert [i["path"] for i in items] == [str(old / "junk.bin")]
+    assert all(p.exists() for p in old.rglob("*"))  # nothing deleted: "after" is leave
 
 
 async def test_library_scan_adopts_files_put_in_by_hand(client, lib):
@@ -190,91 +159,53 @@ async def test_zip_prematch_listing(tmp_path):
     assert members[0].crc32 == f"{zlib.crc32(ALPHA):08x}"
 
 
-async def test_bulk_scan_report(client, lib, tmp_path):
-    await add_dat(client, make_dat(GBA, {
-        "Alpha (USA)": [("Alpha (USA).gba", ALPHA)],
-        "Beta (USA)": [("Beta (USA).gba", BETA)],
-    }))  # fmt: skip
-    await upload(client, ("b.gba", BETA))
-    mess = tmp_path / "mess"
-    (mess / "good").mkdir(parents=True)
-    (mess / "pc backup" / "pics").mkdir(parents=True)
-    (mess / "good" / "alpha.gba").write_bytes(ALPHA)
-    (mess / "good" / "beta.gba").write_bytes(BETA)
-    (mess / "pc backup" / "pics" / "cat.jpg").write_bytes(blob("cat", 5000))
-    (mess / "pc backup" / "notes.txt").write_bytes(b"hello")
-    (mess / "broken.zip").write_bytes(b"PK\x03\x04 not really a zip")
-
-    job = await run_job(client, await client.post("/api/import/bulk", json={"path": str(mess)}))
-    r = await client.get(f"/api/import/bulk/{job['id']}/report")
-    assert r.status_code == 200, r.text
-    rep = r.json()
-    assert {k: v["files"] for k, v in rep["totals"].items()} == {
-        "useful": 1, "have": 1, "junk": 2, "unreadable": 1,
-    }  # fmt: skip
-    assert rep["folders"][0]["folder"] == "pc backup/pics"  # most junk first
-    assert rep["junk_types"][0] == {"ext": ".jpg", "files": 1, "bytes": 5000}
-
-    r = await client.get(f"/api/import/bulk/{job['id']}/report.csv")
-    lines = r.text.splitlines()
-    assert lines[0].startswith("path,size,verdict")
-    assert f"good/alpha.gba,{len(ALPHA)},useful,1,0,0,0" in lines
-    assert any(line.startswith("broken.zip,") and ",unreadable," in line for line in lines)
-    assert (await client.get("/api/import/bulk/999/report")).status_code == 404
-
-
-async def test_dat_added_after_bulk_scan_finds_earlier_files(client, lib, tmp_path):
+async def test_dat_added_later_finds_archive_members_in_import_folder(client, lib, tmp_path):
     from sqlalchemy import func, select
 
     from romarr.db import get_sessionmaker
     from romarr.models import SeenFile
 
-    gamma, delta, eps, zeta = blob("gamma"), blob("delta"), blob("eps"), blob("zeta")
+    delta, eps = blob("delta"), blob("eps")
     await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
     old = tmp_path / "old"
     old.mkdir()
-    (old / "gamma.gba").write_bytes(gamma)
     with zipfile.ZipFile(old / "pack.zip", "w") as zf:
         zf.writestr("delta.gba", delta)
         zf.writestr("blank.bin", bytes(2048))  # filler: not worth remembering
-    (old / "eps.gba").write_bytes(eps)
-    (old / "zeta.gba").write_bytes(zeta)
+    with zipfile.ZipFile(old / "other.zip", "w") as zf:
+        zf.writestr("eps.gba", eps)
     (old / "empty.bin").write_bytes(b"")
-    job = await run_job(client, await client.post("/api/import/bulk", json={"path": str(old)}))
+    job = await scan_folder(client, old)
     assert job["result"]["games"] == 0
 
     async def seen() -> int:
         async with get_sessionmaker()() as session:
             return await session.scalar(select(func.count()).select_from(SeenFile))
 
-    assert await seen() == 4  # gamma, delta (CRC from the listing), eps, zeta
+    assert await seen() == 2  # delta and eps (CRC from the listing)
 
-    (old / "zeta.gba").unlink()  # gone
-    (old / "eps.gba").write_bytes(eps + b"!")  # changed since the scan
+    (old / "other.zip").unlink()  # gone
     await add_dat(client, make_dat("Forgotten", {
-        "Gamma (USA)": [("Gamma (USA).gba", gamma)],
         "Delta (USA)": [("Delta (USA).gba", delta)],
         "Eps (USA)": [("Eps (USA).gba", eps)],
-        "Zeta (USA)": [("Zeta (USA).gba", zeta)],
     }), )  # fmt: skip
 
     found = await games(client, 2)
-    assert found["Gamma (USA)"]["owned"] and found["Delta (USA)"]["owned"]
-    assert not found["Eps (USA)"]["owned"] and not found["Zeta (USA)"]["owned"]
-    assert (old / "gamma.gba").exists() and (old / "pack.zip").exists()  # left in place
+    assert found["Delta (USA)"]["owned"] and not found["Eps (USA)"]["owned"]
+    assert (old / "pack.zip").exists()  # the folder's "after" is leave
     jobs = (await client.get("/api/jobs?kind=import.rematch_seen")).json()
     assert jobs[0]["status"] == "succeeded"
-    assert jobs[0]["result"]["checked"] == 2 and jobs[0]["result"]["forgotten"] == 2
+    assert jobs[0]["result"]["checked"] == 1 and jobs[0]["result"]["forgotten"] == 1
     history = (await client.get("/api/import/history")).json()["items"]
-    assert {e["source"] for e in history if e["result"] == "imported"} == {"bulk_rematch"}
-    assert await seen() == 0  # imported, gone or changed: nothing left to remember
+    assert {e["source"] for e in history if e["result"] == "imported"} == {"rematch"}
+    assert await seen() == 0  # imported or gone: nothing left to remember
 
     # Nothing to find: the check leaves no job behind.
     await add_dat(client, make_dat("Other", {"Theta (USA)": [("Theta (USA).gba", blob("t"))]}))
     assert len((await client.get("/api/jobs?kind=import.rematch_seen")).json()) == 1
 
 
-async def test_failed_bulk_scan_import_is_tried_again(client, lib, tmp_path, monkeypatch):
+async def test_failed_import_folder_file_is_tried_again(client, lib, tmp_path, monkeypatch):
     from romarr.importing import pipeline
 
     await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
@@ -286,7 +217,7 @@ async def test_failed_bulk_scan_import_is_tried_again(client, lib, tmp_path, mon
         raise OSError("disk on fire")
 
     monkeypatch.setattr(pipeline, "place", broken)
-    job = await run_job(client, await client.post("/api/import/bulk", json={"path": str(old)}))
+    job = await scan_folder(client, old)
     assert job["result"]["failed"] == 1
     history = (await client.get("/api/import/history")).json()["items"]
     assert history[0]["message"] == "Alpha (USA): disk on fire"

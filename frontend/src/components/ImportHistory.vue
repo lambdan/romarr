@@ -66,8 +66,8 @@ defineExpose({ load })
             <td class="text-break">
               {{ e.name }}
               <div v-if="e.source === 'upload'" class="small text-body-secondary">Uploaded in the browser</div>
-              <div v-if="e.source === 'bulk_rematch'" class="small text-body-secondary">
-                Found by an earlier bulk scan, matched after a DAT import
+              <div v-else-if="['rematch', 'bulk_rematch'].includes(e.source)" class="small text-body-secondary">
+                Matched after a DAT import: {{ e.source_path }}
               </div>
               <div v-else class="small text-body-secondary font-monospace text-break">{{ e.source_path }}</div>
             </td>
@@ -79,7 +79,7 @@ defineExpose({ load })
             <td>
               <RouterLink v-if="e.game" :to="`/games/${e.game.id}`">{{ e.game.name }}</RouterLink>
               <div v-if="e.romset" class="small text-body-secondary">{{ e.romset.name }}</div>
-              <RouterLink v-if="e.result === 'unmatched' && !['bulk_scan', 'bulk_rematch'].includes(e.source)" to="/unmatched" class="small">Unmatched queue</RouterLink>
+              <RouterLink v-if="e.result === 'unmatched' && !['bulk_scan', 'bulk_rematch', 'rematch'].includes(e.source)" to="/unmatched" class="small">Unmatched queue</RouterLink>
             </td>
           </tr>
         </tbody>

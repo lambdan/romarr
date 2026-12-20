@@ -214,7 +214,7 @@ class HashCache(Base):
 
 
 class SeenFile(Base):
-    """A file a bulk scan found that matched no game, kept so a DAT added later can find it
+    """A file an import folder had that matched no game, kept so a DAT added later can find it
     without scanning the folder again. One row per checksum variant: a headered file has
     one for the whole file and one without the header; an archive member skipped by
     pre-matching has only the CRC32 + size from the listing. `path` is the file on disk (the

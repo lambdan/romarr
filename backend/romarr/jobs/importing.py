@@ -114,6 +114,12 @@ async def scan_import_folders(ctx: JobContext) -> dict[str, Any]:
             job_id=ctx.job_id,
             progress=ctx.progress,
             root=root,
+            # A whole collection may be dropped in: only extract archive members that match,
+            # and don't copy what matches nothing into /config. It's remembered instead, so
+            # a DAT added later still finds it (import.rematch_seen).
+            prematch=True,
+            queue_unmatched="loose",
+            remember_unmatched=True,
         )
         summary = await importer.run(new)
         for k, v in summary.as_dict().items():
@@ -157,13 +163,13 @@ async def rematch_unmatched(ctx: JobContext) -> dict[str, Any]:
     return totals
 
 
-@job_kind("import.rematch_seen", "Check earlier bulk scans again", user_startable=True)
+@job_kind("import.rematch_seen", "Check import folders' unmatched files again", user_startable=True)
 async def rematch_seen(ctx: JobContext) -> dict[str, Any]:
-    """Run after a DAT import: files earlier bulk scans found but couldn't match may match a
-    new romset now. Only those files are read again, and only if unchanged since the scan;
-    they are left in place, like in a bulk scan."""
+    """Run after a DAT import: files in import folders that matched nothing (archive members
+    included) may match a new romset now. Only those files are read again, and only if
+    unchanged since; each import folder's "after" setting applies to what gets imported."""
     async with ctx.session() as session:
-        await ctx.progress(0.0, "Looking for files from earlier bulk scans")
+        await ctx.progress(0.0, "Looking for files that matched nothing before")
         # Three plain joins rather than one with OR: each can use the indexes.
         conditions = (
             Rom.sha1 == SeenFile.sha1,
@@ -190,30 +196,44 @@ async def rematch_seen(ctx: JobContext) -> dict[str, Any]:
                 stale.append(path)
                 continue
             if (st.st_size, st.st_mtime_ns) != (size, mtime):
-                stale.append(path)  # changed since: a bulk scan will look at it again
+                stale.append(path)  # changed since: the folder check looks at it again
             else:
                 files.append(Path(path))
         if stale:
             await session.execute(delete(SeenFile).where(SeenFile.path.in_(stale)))
             await session.commit()
+        settings = await load_settings(session)
 
     if not files:
         return {"quiet": True}
-    importer = Importer(
-        ctx.sessionmaker,
-        source_kind="bulk_rematch",
-        after=After.LEAVE,
-        job_id=ctx.job_id,
-        progress=ctx.progress,
-        prematch=True,
-        queue_unmatched="none",
-        remember_unmatched=True,
-    )
-    summary = await importer.run(files)
-    await ctx.progress(
-        1.0, f"{len(summary.games)} games from {len(files)} files found by earlier bulk scans"
-    )
-    return {**summary.as_dict(), "checked": len(files), "forgotten": len(stale)}
+    folders = settings.import_folders
+    by_folder: dict[int | None, list[Path]] = {}
+    for f in files:
+        index = next((i for i, d in enumerate(folders) if f.is_relative_to(d.path)), None)
+        by_folder.setdefault(index, []).append(f)
+    totals: dict[str, int] = {}
+    for index, group in by_folder.items():
+        folder = folders[index] if index is not None else None
+        root = Path(folder.path) if folder else None
+        importer = Importer(
+            ctx.sessionmaker,
+            source_kind="rematch",
+            after=After(folder.after.value) if folder else After.LEAVE,
+            move_to=Path(folder.move_to)
+            if folder and folder.move_to
+            else root and root / "imported",
+            job_id=ctx.job_id,
+            progress=ctx.progress,
+            root=root,
+            prematch=True,
+            queue_unmatched="none",
+            remember_unmatched=True,
+        )
+        summary = await importer.run(group)
+        for k, v in summary.as_dict().items():
+            totals[k] = totals.get(k, 0) + v
+    await ctx.progress(1.0, f"{totals.get('games', 0)} games from {len(files)} files")
+    return {**totals, "checked": len(files), "forgotten": len(stale)}
 
 
 @job_kind(

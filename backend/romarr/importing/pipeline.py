@@ -98,7 +98,7 @@ _IMPORT_LOCK = asyncio.Lock()
 @asynccontextmanager
 async def import_lock() -> AsyncIterator[None]:
     """Holds _IMPORT_LOCK. A job waiting for it doesn't take up a worker slot meanwhile, so
-    a long bulk scan doesn't stop scheduled jobs from running."""
+    a long import doesn't stop scheduled jobs from running."""
     with waiting():
         await _IMPORT_LOCK.acquire()
     try:
@@ -314,7 +314,7 @@ class Importer:
         # files are retired once the new ones are in place.
         self.replace = replace or set()
         self.history = history  # record import history and stats
-        # Bulk scans: keep the checksums of files that match nothing (and aren't queued), so
+        # Import folders: keep the checksums of files that match nothing (and aren't queued), so
         # a DAT added later finds them without a rescan (see romarr.jobs.importing).
         self.remember_unmatched = remember_unmatched
         self.placed: set[Path] = set()
@@ -1060,7 +1060,7 @@ class Importer:
         for c in source.candidates:
             h = c.hashes
             # Failed ones too: they match a game, so the next check after a DAT import (or
-            # "Check earlier bulk scans again") tries them again.
+            # "Check import folders' unmatched files again") tries them again.
             remember = c.result == ImportResult.FAILED or (
                 c.result == ImportResult.UNMATCHED and not c.queued
             )
