@@ -79,6 +79,8 @@ export interface ImportFolder {
   path: string
   after: 'leave' | 'move' | 'delete'
   move_to: string | null
+  unmatched: 'leave' | 'move' | 'delete'
+  unmatched_to: string | null
 }
 
 export interface AppSettings {

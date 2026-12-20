@@ -130,7 +130,8 @@ onUnmounted(() => window.clearTimeout(timer))
       <ul v-if="settings?.import_folders.length" class="mb-0 small">
         <li v-for="f in settings.import_folders" :key="f.path">
           <span class="font-monospace">{{ f.path }}</span> ·
-          {{ f.after === 'leave' ? 'files are left in place' : f.after === 'delete' ? 'imported files are deleted' : `imported files are moved to ${f.move_to || f.path + '/imported'}` }}
+          {{ f.after === 'leave' ? 'imported files are left in place' : f.after === 'delete' ? 'imported files are deleted' : `imported files are moved to ${f.move_to || f.path + '/imported'}` }},
+          {{ f.unmatched === 'leave' ? 'unmatched ones are left in place' : f.unmatched === 'delete' ? 'unmatched ones are deleted' : `unmatched ones are moved to ${f.unmatched_to || f.path + '/unmatched'}` }}
         </li>
       </ul>
       <p v-else class="small mb-0">No import folders.</p>

@@ -3,7 +3,15 @@ async def test_defaults(client):
     assert response.status_code == 200
     assert response.json() == {
         "worker_concurrency": 2,
-        "import_folders": [{"path": "/import", "after": "leave", "move_to": None}],
+        "import_folders": [
+            {
+                "path": "/import",
+                "after": "leave",
+                "move_to": None,
+                "unmatched": "leave",
+                "unmatched_to": None,
+            }
+        ],
         "import_scan_minutes": 1,
         "region_priority": ["USA", "World", "Europe", "Japan"],
         "language_priority": ["En"],

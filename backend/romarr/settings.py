@@ -21,6 +21,10 @@ class ImportFolder(BaseModel):
     # What happens to a file once everything in it is in the library.
     after: AfterImport = AfterImport.LEAVE
     move_to: str | None = None  # for "move"; default: <path>/imported
+    # What happens to a file in which nothing matches a game. Files that failed or couldn't
+    # be read always stay.
+    unmatched: AfterImport = AfterImport.LEAVE
+    unmatched_to: str | None = None  # for "move"; default: <path>/unmatched
 
 
 class AppSettings(BaseModel):

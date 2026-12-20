@@ -34,11 +34,11 @@ async def run_job(client, response) -> dict:
     return job
 
 
-async def scan_folder(client, folder: Path) -> dict:
-    """Make folder the import folder (leaving files in place) and check it now."""
+async def scan_folder(client, folder: Path, **options) -> dict:
+    """Make folder the import folder (leaving files in place by default) and check it now."""
     age(*folder.rglob("*"))
     settings = (await client.get("/api/settings")).json()
-    settings["import_folders"] = [{"path": str(folder), "after": "leave"}]
+    settings["import_folders"] = [{"path": str(folder), "after": "leave", **options}]
     assert (await client.put("/api/settings", json=settings)).status_code == 200
     return await run_job(client, await client.post("/api/import/scan"))
 
@@ -230,3 +230,49 @@ async def test_failed_import_folder_file_is_tried_again(client, lib, tmp_path, m
     assert job["status"] == "succeeded", job
     assert job["result"]["games"] == 1
     assert (await games(client))["Alpha (USA)"]["owned"]
+
+
+async def test_import_folder_deletes_imported_and_moves_unmatched(client, lib, tmp_path):
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    inbox = tmp_path / "inbox"
+    (inbox / "sub").mkdir(parents=True)
+    (inbox / "sub" / "alpha.gba").write_bytes(ALPHA)
+    (inbox / "junk.bin").write_bytes(blob("junk"))
+    with zipfile.ZipFile(inbox / "hacks.zip", "w") as zf:
+        zf.writestr("hack.gba", blob("hack"))
+    (inbox / "broken.zip").write_bytes(b"PK\x03\x04 not really a zip")
+
+    await scan_folder(client, inbox, after="delete", unmatched="move")
+    assert not (inbox / "sub").exists()  # imported, deleted, emptied folder removed
+    assert (inbox / "unmatched" / "junk.bin").exists() and not (inbox / "junk.bin").exists()
+    assert (inbox / "unmatched" / "hacks.zip").exists()
+    assert (inbox / "broken.zip").exists()  # couldn't be read: stays
+    items = (await client.get("/api/unmatched")).json()["items"]
+    assert [i["path"] for i in items] == [str(inbox / "unmatched" / "junk.bin")]
+
+    # The unmatched folder isn't scanned again.
+    r = await client.post("/api/import/scan")
+    await run_queued_jobs()
+    assert (await client.get(f"/api/jobs/{r.json()['id']}")).status_code == 404
+
+
+async def test_import_folder_can_delete_unmatched_but_keeps_failed(
+    client, lib, tmp_path, monkeypatch
+):
+    from romarr.importing import pipeline
+
+    await add_dat(client, make_dat(GBA, {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)]}))
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "alpha.gba").write_bytes(ALPHA)
+    (inbox / "junk.bin").write_bytes(blob("junk"))
+
+    async def broken(*args, **kwargs):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(pipeline, "place", broken)
+    job = await scan_folder(client, inbox, after="delete", unmatched="delete")
+    assert job["result"]["failed"] == 1
+    assert (inbox / "alpha.gba").exists()  # failed: stays for another try
+    assert not (inbox / "junk.bin").exists()
+    assert (await client.get("/api/unmatched")).json()["total"] == 0

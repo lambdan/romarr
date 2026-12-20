@@ -53,11 +53,19 @@ async def import_files(ctx: JobContext) -> dict[str, Any]:
     return summary.as_dict()
 
 
+def _moved_to(folder: ImportFolder) -> Path:
+    return Path(folder.move_to) if folder.move_to else Path(folder.path) / "imported"
+
+
+def _unmatched_to(folder: ImportFolder) -> Path:
+    return Path(folder.unmatched_to) if folder.unmatched_to else Path(folder.path) / "unmatched"
+
+
 def _folder_files(folder: ImportFolder, stable_seconds: float) -> list[Path]:
     root = Path(folder.path)
     if not root.is_dir():
         return []
-    skip = {Path(folder.move_to)} if folder.move_to else {root / "imported"}
+    skip = {_moved_to(folder), _unmatched_to(folder)}
     now = time.time()
     out = []
     for path in walk_files(root, skip):
@@ -85,6 +93,7 @@ async def scan_import_folders(ctx: JobContext) -> dict[str, Any]:
     totals: dict[str, int] = {}
     found = 0
     for folder in settings.import_folders:
+        await ctx.progress(None, f"Looking for new files in {folder.path}")
         candidates = await asyncio.to_thread(_folder_files, folder, _settle_seconds(ctx))
         new = []
         async with ctx.session() as session:
@@ -110,7 +119,9 @@ async def scan_import_folders(ctx: JobContext) -> dict[str, Any]:
             ctx.sessionmaker,
             source_kind="import_folder",
             after=After(folder.after.value),
-            move_to=Path(folder.move_to) if folder.move_to else root / "imported",
+            move_to=_moved_to(folder),
+            unmatched_after=After(folder.unmatched.value),
+            unmatched_to=_unmatched_to(folder),
             job_id=ctx.job_id,
             progress=ctx.progress,
             root=root,
@@ -219,9 +230,7 @@ async def rematch_seen(ctx: JobContext) -> dict[str, Any]:
             ctx.sessionmaker,
             source_kind="rematch",
             after=After(folder.after.value) if folder else After.LEAVE,
-            move_to=Path(folder.move_to)
-            if folder and folder.move_to
-            else root and root / "imported",
+            move_to=_moved_to(folder) if folder else None,
             job_id=ctx.job_id,
             progress=ctx.progress,
             root=root,
