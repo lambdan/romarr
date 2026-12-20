@@ -33,7 +33,7 @@ from romarr.exports.plan import (
 from romarr.files import chd, rvz
 from romarr.files.hashing import CHUNK, sha1_file
 from romarr.files.torrentzip import ZipMember, write_torrentzip
-from romarr.tools import find_executable, gentle, tool_threads
+from romarr.tools import find_executable, gentle, tool_finished, tool_started, tool_threads
 
 STAGING = ".romarr-export-tmp"
 
@@ -239,13 +239,13 @@ def _seven_zip(out: Path, folder: Path, members: list[tuple[str, Path]]) -> None
             except OSError:
                 shutil.copyfile(path, target)
     archive = out.with_suffix(".7z")
-    proc = subprocess.run(
-        gentle(
-            exe, "a", "-t7z", "-mx=9", f"-mmt{tool_threads()}", "-bd", "-y", str(archive),
-            "--", *[n for n, _p in members],
-        ),
-        cwd=folder, capture_output=True, text=True, check=False,
+    cmd = gentle(
+        exe, "a", "-t7z", "-mx=9", f"-mmt{tool_threads()}", "-bd", "-y", str(archive),
+        "--", *[n for n, _p in members],
     )  # fmt: skip
+    started = tool_started(cmd)
+    proc = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, check=False)
+    tool_finished(cmd, proc.returncode, started)
     if proc.returncode != 0:
         raise ExportError(f"7-Zip failed: {(proc.stderr or proc.stdout).strip()[-200:]}")
     os.replace(archive, out)

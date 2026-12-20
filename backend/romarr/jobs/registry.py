@@ -1,5 +1,7 @@
 """Registry of job kinds and the context handed to a running job."""
 
+import logging
+import re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,6 +12,8 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from romarr.models import Job
+
+log = logging.getLogger(__name__)
 
 
 class JobCancelled(Exception):
@@ -47,6 +51,7 @@ class JobContext:
         self.job_id = job_id
         self.payload = payload
         self.sessionmaker = sessionmaker
+        self._logged_step = ""
 
     async def progress(self, fraction: float | None = None, message: str | None = None) -> None:
         """Report progress (0..1) and/or a status message. Raises JobCancelled if cancelled.
@@ -58,6 +63,7 @@ class JobContext:
             values["progress"] = max(0.0, min(1.0, fraction))
         if message is not None:
             values["message"] = message
+            self._log_step(message)
         async with self.sessionmaker() as session:
             if values:
                 stmt = (
@@ -72,6 +78,14 @@ class JobContext:
             await session.commit()
         if cancel_requested:
             raise JobCancelled()
+
+    def _log_step(self, message: str) -> None:
+        """Each new step goes to the log, so a job that seems stuck shows where it is.
+        Updates that only change a number ("Unpacking, 42%") are logged once."""
+        step = re.sub(r"[\d.,%]+", "#", message)
+        if step != self._logged_step:
+            self._logged_step = step
+            log.info("Job %d: %s", self.job_id, message)
 
     def session(self) -> AsyncSession:
         """A new database session for the job's own queries."""

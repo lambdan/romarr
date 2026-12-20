@@ -8,7 +8,14 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
 
-from romarr.tools import failure_reason, find_executable, gentle, tool_threads
+from romarr.tools import (
+    failure_reason,
+    find_executable,
+    gentle,
+    tool_finished,
+    tool_started,
+    tool_threads,
+)
 
 log = logging.getLogger(__name__)
 
@@ -44,8 +51,10 @@ async def _chdman(*args: str) -> str:
     exe = find_executable("chdman")
     if exe is None:
         raise ChdError("chdman is not installed")
+    cmd = gentle(exe, *args)
+    started = tool_started(cmd)
     proc = await asyncio.create_subprocess_exec(
-        *gentle(exe, *args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
     hook = progress_hook.get()
     try:
@@ -58,6 +67,7 @@ async def _chdman(*args: str) -> str:
             proc.kill()
             await proc.wait()
         raise
+    tool_finished(cmd, proc.returncode, started)
     text = output.decode(errors="replace")
     if proc.returncode != 0:
         raise ChdError(f"chdman {args[0]} failed: {failure_reason(text, proc.returncode)}")

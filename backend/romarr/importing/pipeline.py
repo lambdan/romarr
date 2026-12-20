@@ -990,6 +990,7 @@ class Importer:
                 if not source.candidates:
                     continue
             if source.error or not source.candidates:
+                log.info("%s: failed (%s)", source.path, source.error or "nothing to import inside")
                 self.summary.failed += 1
                 session.add(
                     ImportEvent(
@@ -1002,6 +1003,7 @@ class Importer:
                 continue
             for c in source.candidates:
                 assert c.result is not None
+                log.info("%s: %s%s", c.name, c.result.value, f" ({c.message})" if c.message else "")
                 setattr(
                     self.summary,
                     c.result.value,
