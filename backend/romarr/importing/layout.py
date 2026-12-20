@@ -21,7 +21,7 @@ from sqlalchemy.orm import selectinload
 from romarr.files.ops import _remove_empty_parents, place
 from romarr.files.torrentzip import MAX_SIZE
 from romarr.importing.formats import is_sheet, resolve_format
-from romarr.importing.matching import entry_matches_rom, required_roms
+from romarr.importing.matching import pair_entries_with_roms, required_roms
 from romarr.importing.pipeline import After, Importer, work_root
 from romarr.models import Game, Rom, Romset, StoredFile, StoredFormat
 from romarr.naming import rom_basename, rom_path, sanitize_filename, unique_name
@@ -101,9 +101,10 @@ def _assign_bases(
     return assigned
 
 
-def _rom_for(s: StoredFile, roms: list[Rom]) -> Rom | None:
-    entry = s.contents[0] if s.contents else None
-    return next((r for r in roms if entry and entry_matches_rom(entry, r)), None)
+def _roms_by_entry(files: list[StoredFile], roms: list[Rom]) -> dict[int, Rom | None]:
+    """The ROM each content entry of a game's files stands for, keyed by id(entry)."""
+    entries = [e for s in files for e in s.contents]
+    return {id(e): r for e, r in zip(entries, pair_entries_with_roms(entries, roms), strict=True)}
 
 
 async def plan_renames(session: AsyncSession, romset: Romset) -> list[Change]:
@@ -116,9 +117,10 @@ async def plan_renames(session: AsyncSession, romset: Romset) -> list[Change]:
         roms = required_roms(g.roms)
         base = bases[g.id]
         change = Change(g.id, g.name, stored_ids=[s.id for s in files])
+        rom_of = _roms_by_entry(files, g.roms)
         for s in files:
             if s.format == StoredFormat.RAW:
-                rom = _rom_for(s, g.roms)
+                rom = rom_of[id(s.contents[0])] if s.contents else None
                 in_folder = len(roms) > 1 or not g.owned
                 if rom is not None:
                     name = rom_path(rom.name) if in_folder else _flat(rom.name)
@@ -134,7 +136,7 @@ async def plan_renames(session: AsyncSession, romset: Romset) -> list[Change]:
                 target = f"{folder}/{base}{PurePosixPath(s.path).suffix.lower()}"
                 if s.format == StoredFormat.TORRENTZIP:
                     for e in s.contents:
-                        rom = next((r for r in g.roms if entry_matches_rom(e, r)), None)
+                        rom = rom_of[id(e)]
                         if rom is not None and e.get("name") != rom.name:
                             change.rebuild = True  # member names inside the zip changed
             if target != s.path:
@@ -192,9 +194,13 @@ async def apply_moves(session: AsyncSession, romset: Romset, change: Change) -> 
     root = Path(library.path)
     game = await session.get(Game, change.game_id, options=[selectinload(Game.roms)])
     assert game is not None
-    by_path = {
-        s.path: s
-        for s in await session.scalars(select(StoredFile).where(StoredFile.game_id == game.id))
+    files = list(await session.scalars(select(StoredFile).where(StoredFile.game_id == game.id)))
+    by_path = {s.path: s for s in files}
+    rom_of = _roms_by_entry(files, game.roms)
+    # Contents follow the DAT's current ROM names.
+    renamed_contents = {
+        s.path: [{**e, "name": r.name} if (r := rom_of[id(e)]) else e for e in s.contents]
+        for s in files
     }
     for old_rel, new_rel in change.moves:
         s = by_path.get(old_rel)
@@ -209,11 +215,8 @@ async def apply_moves(session: AsyncSession, romset: Romset, change: Change) -> 
         )
         if other is not None:
             raise OSError(f"{new_rel} is in use by another game; rename that one first")
-        # Contents and cue sheets follow the DAT's current ROM names.
-        contents = []
-        for e in s.contents:
-            rom = next((r for r in game.roms if entry_matches_rom(e, r)), None)
-            contents.append({**e, "name": rom.name} if rom else e)
+        contents = renamed_contents[old_rel]
+        # Cue sheets follow the DAT's current ROM names.
         sheets = s.sheets
         if sheets:
             sheet_rom = next((r for r in game.roms if is_sheet(r.name)), None)

@@ -71,6 +71,39 @@ def entry_matches_rom(entry: dict[str, Any], rom: Rom) -> bool:
     )
 
 
+def pair_entries_with_roms(
+    entries: Sequence[dict[str, Any]], roms: Sequence[Rom]
+) -> list[Rom | None]:
+    """The ROM each stored entry stands for, one-to-one where possible. Several ROMs of a game
+    can share a checksum (silent audio tracks of a CD), so the checksum alone doesn't say which
+    one an entry is: the ROM it was stored as (its name) wins, then an unused ROM whose name
+    ends most like the entry's (`(Track 12).bin` after the game was renamed)."""
+    result: list[Rom | None] = [None] * len(entries)
+    used: set[int] = set()
+    candidates = [[r for r in roms if entry_matches_rom(e, r)] for e in entries]
+    for i, e in enumerate(entries):
+        rom = next((r for r in candidates[i] if r.name == e.get("name") and r.id not in used), None)
+        if rom is not None:
+            result[i] = rom
+            used.add(rom.id)
+    for i, e in enumerate(entries):
+        if result[i] is not None or not candidates[i]:
+            continue
+        free = [r for r in candidates[i] if r.id not in used] or candidates[i]
+        name = str(e.get("name") or "")
+        rom = max(free, key=lambda r: _common_suffix(r.name, name))
+        result[i] = rom
+        used.add(rom.id)
+    return result
+
+
+def _common_suffix(a: str, b: str) -> int:
+    n = 0
+    while n < min(len(a), len(b)) and a[-1 - n] == b[-1 - n]:
+        n += 1
+    return n
+
+
 def required_roms(roms: Iterable[Rom]) -> list[Rom]:
     return [r for r in roms if r.status != RomStatus.NODUMP]
 
