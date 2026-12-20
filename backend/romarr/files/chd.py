@@ -93,8 +93,17 @@ async def create_cd(sheet: Path, out: Path) -> None:
     await _chdman("createcd", "-i", str(sheet), "-o", str(out), "-f", "-np", str(tool_threads()))
 
 
+# chdman's default for DVDs adds flac, whose memory grows with the input in chdman 0.276
+# (about 2.5x the image: a 4.5 GB PS2 disc needs over 10 GB). FLAC is for audio and gains
+# nothing on DVD data: the CHD comes out the same size without it.
+DVD_CODECS = "lzma,zlib,huff"
+
+
 async def create_dvd(iso: Path, out: Path) -> None:
-    await _chdman("createdvd", "-i", str(iso), "-o", str(out), "-f", "-np", str(tool_threads()))
+    await _chdman(
+        "createdvd", "-i", str(iso), "-o", str(out), "-f", "-c", DVD_CODECS,
+        "-np", str(tool_threads()),
+    )  # fmt: skip
 
 
 async def verify(chd: Path) -> None:
