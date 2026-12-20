@@ -119,6 +119,15 @@ async def test_multi_file_game_partial_then_complete(client, lib):
     assert (await games(client))["Delta (USA)"]["owned"]
 
 
+async def test_multi_file_game_in_one_folder_waits_for_its_files(client, lib):
+    files = [("Delta (USA) (Track 1).bin", ALPHA), ("Delta (USA) (Track 2).bin", BETA)]
+    await add_dat(client, make_dat(GBA, {"Delta (USA)": files}))
+    job = await upload(client, ("t1.bin", ALPHA), ("t2.bin", BETA))
+    assert job["result"]["imported"] == 2 and job["result"]["partial"] == 0
+    assert (lib / GBA / "Delta (USA).zip").exists()
+    assert not (lib / RECYCLE_DIR_NAME).exists() or not list((lib / RECYCLE_DIR_NAME).rglob("*"))
+
+
 async def test_raw_format_keeps_multi_file_games_in_a_folder(client, lib):
     files = [("Delta (USA) (Track 1).bin", ALPHA), ("Delta (USA) (Track 2).bin", BETA)]
     await add_dat(
@@ -500,7 +509,7 @@ async def test_unmatched_filters_summary_and_bulk(client, lib, tmp_path):
     assert (await client.get("/api/unmatched/summary")).json()["total"] == 0
 
 
-async def test_each_file_is_recorded_as_soon_as_its_game_is_done(client, lib, monkeypatch):
+async def test_files_are_imported_one_at_a_time(client, lib, monkeypatch):
     from romarr.importing.pipeline import Importer
     from romarr.models import ImportEvent
 
@@ -511,17 +520,27 @@ async def test_each_file_is_recorded_as_soon_as_its_game_is_done(client, lib, mo
             {"Alpha (USA)": [("Alpha (USA).gba", ALPHA)], "Beta (USA)": [("Beta (USA).gba", BETA)]},
         ),
     )
-    recorded_before: list[list[str]] = []
-    original = Importer._import_game
+    steps: list[str] = []
+    original_hash, original_import = Importer._hash, Importer._import_game
 
-    async def spy(self, session, game_id, matches):
+    async def hash_spy(self, session, c):
+        steps.append(f"read {c.name}")
+        return await original_hash(self, session, c)
+
+    async def import_spy(self, session, game_id, matches):
         async with get_sessionmaker()() as s:
-            recorded_before.append(list(await s.scalars(select(ImportEvent.name))))
-        await original(self, session, game_id, matches)
+            recorded = sorted(await s.scalars(select(ImportEvent.name)))
+        steps.append(f"place {matches[0][1].name} after {recorded}")
+        await original_import(self, session, game_id, matches)
 
-    monkeypatch.setattr(Importer, "_import_game", spy)
+    monkeypatch.setattr(Importer, "_hash", hash_spy)
+    monkeypatch.setattr(Importer, "_import_game", import_spy)
     job = await upload(client, ("alpha.gba", ALPHA), ("beta.gba", BETA), ("junk.bin", blob("x")))
     assert job["result"]["imported"] == 2
-    # The unmatched file is recorded before any game; the first game before the second.
-    assert sorted(recorded_before[0]) == ["junk.bin"]
-    assert len(recorded_before[1]) == 2
+    assert steps == [
+        "read alpha.gba",
+        "place alpha.gba after []",
+        "read beta.gba",
+        "place beta.gba after ['alpha.gba']",
+        "read junk.bin",
+    ]

@@ -3,7 +3,7 @@ import { ask } from '../dialog'
 import BackupsCard from '../components/BackupsCard.vue'
 import SecurityCard from '../components/SecurityCard.vue'
 import { onMounted, ref } from 'vue'
-import { api, type AppSettings, type ImportFolder, type Library } from '../api'
+import { api, type AppSettings, type Library } from '../api'
 import { formatBytes } from '../format'
 
 const settings = ref<AppSettings | null>(null)
@@ -29,7 +29,7 @@ async function saveSettings() {
 }
 
 function addImportFolder() {
-  settings.value?.import_folders.push({ path: '', after: 'leave', move_to: null } as ImportFolder)
+  settings.value?.import_folders.push({ path: '', after: 'leave', move_to: null, unmatched: 'leave', unmatched_to: null })
 }
 
 function removeImportFolder(i: number) {
@@ -148,28 +148,48 @@ onMounted(async () => {
       <div class="card-body">
         <h2 class="h5">Import folders</h2>
         <p class="text-body-secondary small">
-          Folders romArr checks for new files. Files that match a game are imported; the rest go to the
-          Unmatched queue. A file is only deleted or moved once everything in it is in the library.
+          Folders romArr checks for new files. Files that match a game are imported. A file is only deleted or moved once
+          everything in it is in the library; one that failed or couldn't be read always stays.
         </p>
-        <div v-for="(folder, i) in settings.import_folders" :key="i" class="row g-2 align-items-end mb-2">
-          <div class="col-12 col-md">
-            <label :for="`if-path-${i}`" class="form-label small">Path inside the container</label>
-            <input :id="`if-path-${i}`" v-model="folder.path" class="form-control font-monospace" placeholder="/import" required />
+        <div v-for="(folder, i) in settings.import_folders" :key="i" class="border rounded p-2 mb-2">
+          <div class="row g-2 align-items-end">
+            <div class="col">
+              <label :for="`if-path-${i}`" class="form-label small">Path inside the container</label>
+              <input :id="`if-path-${i}`" v-model="folder.path" class="form-control font-monospace" placeholder="/import" required />
+            </div>
+            <div class="col-auto">
+              <button class="btn btn-outline-danger" type="button" :aria-label="`Remove import folder ${folder.path}`" @click="removeImportFolder(i)">Remove</button>
+            </div>
           </div>
-          <div class="col-12 col-md-3">
-            <label :for="`if-after-${i}`" class="form-label small">After importing a file</label>
-            <select :id="`if-after-${i}`" v-model="folder.after" class="form-select">
-              <option value="leave">Leave it</option>
-              <option value="move">Move it to a folder</option>
-              <option value="delete">Delete it</option>
-            </select>
-          </div>
-          <div v-if="folder.after === 'move'" class="col-12 col-md-3">
-            <label :for="`if-move-${i}`" class="form-label small">Move to</label>
-            <input :id="`if-move-${i}`" v-model="folder.move_to" class="form-control font-monospace" :placeholder="`${folder.path || '/import'}/imported`" />
-          </div>
-          <div class="col-auto">
-            <button class="btn btn-outline-danger" type="button" :aria-label="`Remove import folder ${folder.path}`" @click="removeImportFolder(i)">Remove</button>
+          <div class="row g-2 align-items-end mt-0">
+            <div class="col-12 col-md-6 col-xl-3">
+              <label :for="`if-after-${i}`" class="form-label small">Imported files</label>
+              <select :id="`if-after-${i}`" v-model="folder.after" class="form-select">
+                <option value="leave">Leave them</option>
+                <option value="move">Move to a folder</option>
+                <option value="delete">Delete</option>
+              </select>
+            </div>
+            <div class="col-12 col-md-6 col-xl-3">
+              <template v-if="folder.after === 'move'">
+                <label :for="`if-move-${i}`" class="form-label small">Move to</label>
+                <input :id="`if-move-${i}`" v-model="folder.move_to" class="form-control font-monospace" :placeholder="`${folder.path || '/import'}/imported`" />
+              </template>
+            </div>
+            <div class="col-12 col-md-6 col-xl-3">
+              <label :for="`if-unmatched-${i}`" class="form-label small">Files that match no game</label>
+              <select :id="`if-unmatched-${i}`" v-model="folder.unmatched" class="form-select">
+                <option value="leave">Leave them (listed in Unmatched)</option>
+                <option value="move">Move to a folder</option>
+                <option value="delete">Delete</option>
+              </select>
+            </div>
+            <div class="col-12 col-md-6 col-xl-3">
+              <template v-if="folder.unmatched === 'move'">
+                <label :for="`if-unmatched-to-${i}`" class="form-label small">Move to</label>
+                <input :id="`if-unmatched-to-${i}`" v-model="folder.unmatched_to" class="form-control font-monospace" :placeholder="`${folder.path || '/import'}/unmatched`" />
+              </template>
+            </div>
           </div>
         </div>
         <div class="row g-2 align-items-end mt-1">

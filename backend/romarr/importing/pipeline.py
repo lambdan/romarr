@@ -294,6 +294,8 @@ class Importer:
         replace: set[int] | None = None,
         history: bool = True,
         remember_unmatched: bool = False,
+        unmatched_after: After = After.LEAVE,
+        unmatched_to: Path | None = None,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.source_kind = source_kind
@@ -317,6 +319,10 @@ class Importer:
         # Import folders: keep the checksums of files that match nothing (and aren't queued), so
         # a DAT added later finds them without a rescan (see romarr.jobs.importing).
         self.remember_unmatched = remember_unmatched
+        # Import folders: what happens to a file in which nothing matched a game (files that
+        # failed or couldn't be read always stay).
+        self.unmatched_after = unmatched_after
+        self.unmatched_to = unmatched_to
         self.placed: set[Path] = set()
         self._batch = (0, 1)
         self.work = work_root() / f"import-{uuid.uuid4().hex}"
@@ -357,54 +363,80 @@ class Importer:
         return self.summary
 
     async def _run(self, files: list[Path]) -> ImportSummary:
+        """One file at a time: read, hash, match, place, record, then the next. A game that
+        still misses files waits while files from its folder are still to come (cue + bins),
+        then is placed, partly if need be."""
         sources = [Source(path=p) for p in files]
         self.summary.sources += len(sources)
-        await self.progress(0.0, f"Reading {len(sources)} files")
+        games: dict[int, list[tuple[Rom, Candidate]]] = {}  # matched, not placed yet
+        folders: dict[int, set[Path]] = defaultdict(set)  # where a waiting game's files are
+        waiting: dict[Source, set[int]] = {}
         async with self.sessionmaker() as session:
             for i, source in enumerate(sources):
-                await self.progress(0.3 * i / max(len(sources), 1), f"Reading {source.path.name}")
-                await self._expand(session, source)
-        candidates = [c for s in sources for c in s.candidates]
-        self.summary.files += len(candidates) + sum(len(s.skipped) for s in sources)
-
-        total = sum(_size_or_zero(c.path) for c in candidates) or 1
-        done = 0
-        async with self.sessionmaker() as session:
-            for c in candidates:
-                await self.progress(0.3 + 0.4 * done / total, f"Checking {c.name}")
-                try:
-                    c.hashes = await self._hash(session, c)
-                except OSError as exc:
-                    log.warning("Could not read %s: %s", c.path, exc)
-                    c.set(ImportResult.FAILED, None, f"Could not read {c.name}: {exc}")
-                    continue
-                done += c.hashes.size
-                await session.commit()  # the checksum cache, so a restart doesn't hash again
-
-            candidates = [c for c in candidates if c.hashes is not None]
-            matches = await find_roms(session, [c.hashes for c in candidates if c.hashes])
-            for c, roms in zip(candidates, matches, strict=True):
-                c.matches = roms
-
-            by_game: dict[int, list[tuple[Rom, Candidate]]] = defaultdict(list)
-            for c in candidates:
-                for rom in c.matches:
-                    by_game[rom.game_id].append((rom, c))
-            # Each source is finished (history, unmatched queue, the folder's "after" setting)
-            # as soon as every game it matched is done, so a restart doesn't redo it.
-            waiting: dict[Source, set[int]] = {
-                s: {r.game_id for c in s.candidates for r in c.matches} for s in sources
-            }
-            await self._finish_ready(session, waiting)
-            game_ids = sorted(by_game)
-            for i, gid in enumerate(game_ids):
-                name = by_game[gid][0][1].name
-                await self.progress(0.7 + 0.3 * i / max(len(game_ids), 1), f"Importing {name}")
-                await self._import_game(session, gid, by_game[gid])
-                for pending in waiting.values():
-                    pending.discard(gid)
+                fraction = i / len(sources)
+                await self.progress(fraction, f"Reading {source.path.name}")
+                await self._read(session, source)
+                for c in source.candidates:
+                    for rom in c.matches:
+                        games.setdefault(rom.game_id, []).append((rom, c))
+                        folders[rom.game_id].add(source.path.parent)
+                waiting[source] = {r.game_id for c in source.candidates for r in c.matches}
+                to_come = {s.path.parent for s in sources[i + 1 :]}
+                for gid in list(games):
+                    if gid in self.replace and to_come:
+                        continue  # a repack: its files (eg the saved cue) come from anywhere
+                    if folders[gid] & to_come and await self._needs_more(session, gid, games[gid]):
+                        continue
+                    await self.progress(fraction, f"Importing {games[gid][0][1].name}")
+                    await self._place_game(session, gid, games.pop(gid), waiting)
                 await self._finish_ready(session, waiting)
         return self.summary
+
+    async def _read(self, session: AsyncSession, source: Source) -> None:
+        """Expand a source (archive members, CHD tracks), hash and match what's in it."""
+        await self._expand(session, source)
+        self.summary.files += len(source.candidates) + len(source.skipped)
+        for c in source.candidates:
+            try:
+                c.hashes = await self._hash(session, c)
+            except OSError as exc:
+                log.warning("Could not read %s: %s", c.path, exc)
+                c.set(ImportResult.FAILED, None, f"Could not read {c.name}: {exc}")
+        await session.commit()  # the checksum cache, so a restart doesn't hash again
+        hashed = [c for c in source.candidates if c.hashes is not None]
+        for c, roms in zip(
+            hashed, await find_roms(session, [c.hashes for c in hashed]), strict=True
+        ):
+            c.matches = roms
+
+    async def _needs_more(
+        self, session: AsyncSession, game_id: int, matches: list[tuple[Rom, Candidate]]
+    ) -> bool:
+        """Whether the game would still miss files after these."""
+        game = await session.get(Game, game_id, options=[selectinload(Game.roms)])
+        if game is None:
+            return False
+        stored = list(
+            await session.scalars(select(StoredFile).where(StoredFile.game_id == game_id))
+        )
+        missing = {r.id for r in missing_roms(game.roms, stored)}
+        have = {rom.id for rom, _c in matches}
+        from_chd = any(c.from_chd for _r, c in matches)
+        return any(
+            r.id in missing and r.id not in have and not (from_chd and is_sheet(r.name))
+            for r in required_roms(game.roms)
+        )
+
+    async def _place_game(
+        self,
+        session: AsyncSession,
+        game_id: int,
+        matches: list[tuple[Rom, Candidate]],
+        waiting: dict[Source, set[int]],
+    ) -> None:
+        await self._import_game(session, game_id, matches)
+        for pending in waiting.values():
+            pending.discard(game_id)
 
     # -- expanding sources ---------------------------------------------------------------
 
@@ -971,6 +1003,10 @@ class Importer:
         ready = [source for source, pending in waiting.items() if not pending]
         for source in ready:
             del waiting[source]
+            if self.unmatched_after != After.LEAVE and _nothing_matched(source):
+                await asyncio.to_thread(self._clear_unmatched, source)
+                if self.unmatched_after == After.DELETE:
+                    continue  # recorded as unmatched in the history, not queued
             for c in source.candidates:
                 if c.result is None and c.hashes is not None:
                     await self._unmatched(session, c)
@@ -1048,6 +1084,8 @@ class Importer:
     async def _remember(self, session: AsyncSession, source: Source) -> None:
         """Replace what is remembered about this file with what matched nothing this time."""
         await session.execute(delete(SeenFile).where(SeenFile.path == str(source.path)))
+        if not await asyncio.to_thread(source.path.exists):
+            return  # deleted as unmatched
         common = {
             "path": str(source.path),
             "source_size": source.size,
@@ -1076,25 +1114,47 @@ class Importer:
                     )
                 )
 
-    def _apply_after(self, path: Path) -> None:
+    def _clear_unmatched(self, source: Source) -> None:
+        """Delete or move a source in which nothing matched, per the import folder."""
+        old = source.path
+        new = self._apply_after(old, self.unmatched_after, self.unmatched_to)
+        for c in source.candidates:
+            if self.unmatched_after == After.DELETE:
+                c.result = ImportResult.UNMATCHED
+                c.message = "Matched no game: deleted from the import folder"
+            elif new is not None and c.path == old:
+                c.path = new  # the Unmatched queue points at where it is now
+        if new is not None:
+            source.path = new
+
+    def _apply_after(
+        self, path: Path, action: After | None = None, move_to: Path | None = None
+    ) -> Path | None:
+        """Returns where the file went, for a move."""
+        if action is None:
+            action, move_to = self.after, self.move_to
         if path in self.placed:
-            return  # adopted in place: this is now the library's copy
+            return None  # adopted in place: this is now the library's copy
         try:
-            if self.after == After.DELETE:
+            if action == After.DELETE:
                 path.unlink(missing_ok=True)
                 if self.root is not None:
                     _remove_empty_dirs(path.parent, self.root)
-            elif self.after == After.RECYCLE and self.recycle_root is not None:
+            elif action == After.RECYCLE and self.recycle_root is not None:
                 if path.exists():
                     recycle(self.recycle_root, path)
-            elif self.after == After.MOVE and self.move_to is not None:
-                self.move_to.mkdir(parents=True, exist_ok=True)
-                target = self.move_to / path.name
+            elif action == After.MOVE and move_to is not None:
+                move_to.mkdir(parents=True, exist_ok=True)
+                target = move_to / path.name
                 if target.exists():
                     target = target.with_name(f"{path.stem}.{uuid.uuid4().hex[:8]}{path.suffix}")
                 shutil.move(path, target)
+                if self.root is not None:
+                    _remove_empty_dirs(path.parent, self.root)
+                return target
         except OSError:
             log.warning("Could not clean up %s", path, exc_info=True)
+        return None
 
 
 # Files that come with ROM collections but are never ROMs: counted, never queued as Unmatched.
@@ -1112,13 +1172,6 @@ def is_junk(name: str) -> bool:
         or lower.startswith("._")
         or PurePosixPath(lower).suffix in JUNK_SUFFIXES
     )
-
-
-def _size_or_zero(path: Path) -> int:
-    try:
-        return path.stat().st_size
-    except OSError:
-        return 0  # reading it fails later, and is reported for that file
 
 
 def _short_error(exc: BaseException) -> str:
@@ -1168,6 +1221,18 @@ def _batches(files: list[Path]) -> list[list[Path]]:
     if current:
         out.append(current)
     return out or [[]]
+
+
+def _nothing_matched(source: Source) -> bool:
+    """Everything in it was read and none of it matches a game (archive members skipped by
+    pre-matching included). A file that failed or couldn't be read doesn't count."""
+    return (
+        source.error is None
+        and bool(source.candidates or source.skipped)
+        and all(
+            c.hashes is not None and not c.matches and c.result is None for c in source.candidates
+        )
+    )
 
 
 def _remove_empty_dirs(folder: Path, root: Path) -> None:
