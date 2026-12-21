@@ -7,13 +7,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select
 
 from romarr.files.ops import purge_recycle_bin
 from romarr.importing.pipeline import After, Importer, unmatched_dir, walk_files
 from romarr.jobs.registry import JobContext, job_kind
 from romarr.models import (
+    Game,
     ImportEvent,
+    ImportResult,
     Library,
     Rom,
     RomStatus,
@@ -197,6 +199,24 @@ async def rematch_seen(ctx: JobContext) -> dict[str, Any]:
             )
             for path, size, mtime in rows:
                 found[path] = (size, mtime)
+        # Cues that matched nothing may name the bins of a game since renamed in the DAT
+        # (see romarr.importing.cues): read again where they sit next to a partial game.
+        name = func.lower(func.coalesce(SeenFile.member, SeenFile.path))
+        partial = (
+            select(ImportEvent.source_path)
+            .join(Game, Game.id == ImportEvent.game_id)
+            .where(ImportEvent.result == ImportResult.PARTIAL, ~Game.owned)
+        )
+        rows = await session.execute(
+            select(SeenFile.path, SeenFile.source_size, SeenFile.source_mtime_ns)
+            .distinct()
+            .where(
+                name.like("%.cue"),
+                or_(SeenFile.member.is_(None), SeenFile.path.in_(partial)),
+            )
+        )
+        for path, size, mtime in rows:
+            found[path] = (size, mtime)
 
         files: list[Path] = []
         stale: list[str] = []

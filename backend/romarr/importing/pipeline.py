@@ -17,6 +17,7 @@ Used for browser uploads, import folders and the Unmatched queue. Steps:
 import asyncio
 import functools
 import hashlib
+import io
 import logging
 import os
 import shutil
@@ -36,14 +37,17 @@ from sqlalchemy.orm import selectinload
 
 from romarr.config import get_config
 from romarr.files import archives, chd, rvz
-from romarr.files.hashing import Hashes, hash_file, sha1_file
+from romarr.files.hashing import Hashes, hash_file, hash_stream, sha1_file
 from romarr.files.ops import copy_file, new_temp_path, place, recycle, remove_stored
 from romarr.files.torrentzip import TooLargeForZip, ZipMember, write_torrentzip
+from romarr.importing import cues
 from romarr.importing.formats import is_sheet, resolve_format
 from romarr.importing.matching import (
+    common_suffix,
     content_entry,
     entry_matches_rom,
     find_roms,
+    hashes_match_rom,
     missing_roms,
     refresh_owned,
     required_roms,
@@ -87,6 +91,10 @@ ALWAYS_EXTRACT = (
     ".rar",
     ".chd",
     *rvz.SUFFIXES,
+    # Cue/gdi sheets are tiny, and a cue naming the bins of a renamed game only matches
+    # once those names are fixed (see romarr.importing.cues).
+    ".cue",
+    ".gdi",
 )
 FREE_SPACE_MARGIN = 100 * 1024 * 1024
 HIDDEN_PREFIXES = (".", "@eaDir", "#recycle")
@@ -324,6 +332,9 @@ class Importer:
         self.unmatched_after = unmatched_after
         self.unmatched_to = unmatched_to
         self.placed: set[Path] = set()
+        # Per batch: the candidates that matched each game, and every candidate by path.
+        self._claims: dict[int, set[Candidate]] = defaultdict(set)
+        self._by_path: dict[Path, Candidate] = {}
         self._batch = (0, 1)
         self.work = work_root() / f"import-{uuid.uuid4().hex}"
         self.summary = ImportSummary()
@@ -371,6 +382,8 @@ class Importer:
         games: dict[int, list[tuple[Rom, Candidate]]] = {}  # matched, not placed yet
         folders: dict[int, set[Path]] = defaultdict(set)  # where a waiting game's files are
         waiting: dict[Source, set[int]] = {}
+        self._claims.clear()
+        self._by_path.clear()
         async with self.sessionmaker() as session:
             for i, source in enumerate(sources):
                 fraction = i / len(sources)
@@ -379,6 +392,7 @@ class Importer:
                 for c in source.candidates:
                     for rom in c.matches:
                         games.setdefault(rom.game_id, []).append((rom, c))
+                        self._claims[rom.game_id].add(c)
                         folders[rom.game_id].add(source.path.parent)
                 waiting[source] = {r.game_id for c in source.candidates for r in c.matches}
                 to_come = {s.path.parent for s in sources[i + 1 :]}
@@ -408,6 +422,73 @@ class Importer:
             hashed, await find_roms(session, [c.hashes for c in hashed]), strict=True
         ):
             c.matches = roms
+        for c in source.candidates:
+            self._by_path[c.path] = c
+        for c in hashed:
+            if c.name.lower().endswith(".cue"):
+                await self._fix_cue_names(session, c)
+
+    async def _fix_cue_names(self, session: AsyncSession, c: Candidate) -> None:
+        """A cue that doesn't match the game its bins belong to may only name the bins
+        differently (the game was renamed in the DAT): with the DAT's names written in, it
+        is used if it then matches that game's cue exactly."""
+        assert c.hashes is not None
+        if c.hashes.size > cues.MAX_CUE_SIZE:
+            return
+        text = await asyncio.to_thread(c.path.read_bytes)
+        refs = cues.referenced_files(text)
+        bins: list[tuple[str, list[Rom]]] = []
+        for ref in refs:
+            name = cues.basename(ref)
+            if name in ("", ".", ".."):
+                return
+            path = c.path.parent / name
+            other = self._by_path.get(path)
+            if other is None:
+                if not await asyncio.to_thread(path.is_file):
+                    return
+                other = Candidate(c.source, path, name, extracted=c.extracted)
+                other.hashes = await self._hash(session, other)
+                other.matches = (await find_roms(session, [other.hashes]))[0]
+            if other.hashes is None:
+                return
+            bins.append((ref, other.matches))
+        if not bins:
+            return
+        game_ids = set.intersection(*({r.game_id for r in roms} for _ref, roms in bins))
+        if any(r.game_id in game_ids for r in c.matches):
+            return  # already the cue of the game its bins belong to
+        for game_id in sorted(game_ids):
+            game = await session.get(Game, game_id, options=[selectinload(Game.roms)])
+            sheet = (
+                next((r for r in game.roms if r.name.lower().endswith(".cue")), None)
+                if game
+                else None
+            )
+            if sheet is None:
+                continue
+            names = {}
+            for ref, roms in bins:
+                ours = [r for r in roms if r.game_id == game_id]
+                names[ref] = rom_basename(max(ours, key=lambda r: common_suffix(r.name, ref)).name)
+            for text_ in cues.variants(cues.rename_files(text, names)):
+                hashes = hash_stream(io.BytesIO(text_), len(text_), sheet.name)
+                if not hashes_match_rom(hashes, sheet):
+                    continue
+                fixed = self.work / uuid.uuid4().hex / _flat_name(sheet.name)
+                await asyncio.to_thread(fixed.parent.mkdir, parents=True, exist_ok=True)
+                await asyncio.to_thread(fixed.write_bytes, text_)
+                log.info("%s: its file names updated, it matches %s", c.name, sheet.name)
+                c.path, c.hashes, c.extracted, c.matches = fixed, hashes, True, [sheet]
+                return
+
+    def _shadowed(self, game_id: int) -> bool:
+        """Whether every file that matched this game also belongs to another game that more
+        of this batch's files matched: a track shared between regions (an identical audio
+        track) is no sign the user has the other regions."""
+        mine = self._claims.get(game_id, set())
+        others = {r.game_id for c in mine for r in c.matches} - {game_id}
+        return bool(mine) and any(mine < self._claims.get(g, set()) for g in others)
 
     async def _needs_more(
         self, session: AsyncSession, game_id: int, matches: list[tuple[Rom, Candidate]]
@@ -604,10 +685,15 @@ class Importer:
             for r in required_roms(game.roms)
             if r.id in missing_before and r.id not in new and not (from_chd and is_sheet(r.name))
         ]
-        if still_missing and not stored and not replacing and _not_enough_to_start(game, new):
+        if (
+            still_missing
+            and not stored
+            and not replacing
+            and (_not_enough_to_start(game, new) or self._shadowed(game.id))
+        ):
             # A placeholder (`.keep`, an empty file, a lone newline) matching a tiny file of
             # some multi-file game is no sign the user has that game: left unmatched, unless
-            # it matched something else.
+            # it matched something else. Nor is a track it shares with the game it came with.
             return
         try:
             needed = sum(c.hashes.size for c in new.values() if c.hashes)

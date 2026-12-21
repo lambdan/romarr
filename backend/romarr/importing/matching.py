@@ -91,13 +91,13 @@ def pair_entries_with_roms(
             continue
         free = [r for r in candidates[i] if r.id not in used] or candidates[i]
         name = str(e.get("name") or "")
-        rom = max(free, key=lambda r: _common_suffix(r.name, name))
+        rom = max(free, key=lambda r: common_suffix(r.name, name))
         result[i] = rom
         used.add(rom.id)
     return result
 
 
-def _common_suffix(a: str, b: str) -> int:
+def common_suffix(a: str, b: str) -> int:
     n = 0
     while n < min(len(a), len(b)) and a[-1 - n] == b[-1 - n]:
         n += 1
