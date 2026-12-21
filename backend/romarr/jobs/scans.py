@@ -1,16 +1,18 @@
 """Job: library scan (adopt files placed in romset folders by hand)."""
 
 import asyncio
+import hashlib
 import logging
 import os
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from romarr.files.ops import recycle
+from romarr.importing import sheets
 from romarr.importing.formats import is_sheet
 from romarr.importing.matching import refresh_owned
 from romarr.importing.pipeline import After, Importer, is_filler, walk_files
@@ -80,6 +82,42 @@ async def _shared_partials(session: AsyncSession, stored: list[StoredFile]) -> l
         )
         for s in files
     ]
+
+
+async def _sheet_partials(
+    session: AsyncSession, root: Path, stored: list[StoredFile]
+) -> list[StoredFile]:
+    """Files of partial games that are nothing but their cue/gdi (from a cue pack imported
+    before the cue store). The sheets move to the cue store, where the bins find them."""
+    by_game: dict[int, list[StoredFile]] = {}
+    for s in stored:
+        by_game.setdefault(s.game_id, []).append(s)
+    candidates = [
+        gid
+        for gid, files in by_game.items()
+        if all(
+            s.format == StoredFormat.RAW
+            and s.contents
+            and all(is_sheet(e.get("name", "")) for e in s.contents)
+            for s in files
+        )
+    ]
+    if not candidates:
+        return []
+    partial = set(
+        await session.scalars(select(Game.id).where(Game.id.in_(candidates), ~Game.owned))
+    )
+    out = []
+    for gid in partial:
+        for s in by_game[gid]:
+            try:
+                data = await asyncio.to_thread((root / s.path).read_bytes)
+            except OSError:
+                continue
+            if s.sha1 and hashlib.sha1(data).hexdigest() == s.sha1:
+                await sheets.keep(session, s.sha1, PurePosixPath(s.path).name, data)
+                out.append(s)
+    return out
 
 
 def _recycle_quietly(root: Path, path: Path) -> None:
@@ -165,6 +203,7 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
             kept = [s for s in stored if s not in gone]
             junk = await _filler_partials(session, kept)
             junk += [s for s in await _shared_partials(session, kept) if s not in junk]
+            junk += [s for s in await _sheet_partials(session, root, kept) if s not in junk]
             for s in junk:
                 await asyncio.to_thread(_recycle_quietly, root, root / s.path)
                 await session.delete(s)
@@ -225,6 +264,6 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
     if unmatched:
         parts.append(f"{unmatched} files match nothing")
     if cleared:
-        parts.append(f"{cleared} placeholder files of partial games recycled")
+        parts.append(f"{cleared} placeholder, shared or cue-only files of partial games recycled")
     await ctx.progress(1.0, ", ".join(parts))
     return {"adopted": adopted, "missing": missing, "unmatched": unmatched, "cleared": cleared}

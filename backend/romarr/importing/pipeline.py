@@ -40,7 +40,7 @@ from romarr.files import archives, chd, rvz
 from romarr.files.hashing import Hashes, hash_file, hash_stream, sha1_file
 from romarr.files.ops import copy_file, new_temp_path, place, recycle, remove_stored
 from romarr.files.torrentzip import TooLargeForZip, ZipMember, write_torrentzip
-from romarr.importing import cues
+from romarr.importing import cues, sheets
 from romarr.importing.formats import is_sheet, resolve_format
 from romarr.importing.matching import (
     common_suffix,
@@ -171,7 +171,12 @@ class Candidate:
     def set(self, result: ImportResult, game_id: int | None, message: str | None = None) -> None:
         # Imported beats partial beats duplicate: a file that matched several games reports
         # the most useful outcome.
-        order = [ImportResult.IMPORTED, ImportResult.PARTIAL, ImportResult.DUPLICATE]
+        order = [
+            ImportResult.IMPORTED,
+            ImportResult.PARTIAL,
+            ImportResult.SHEET,
+            ImportResult.DUPLICATE,
+        ]
         if (
             self.result in order
             and result in order
@@ -186,6 +191,7 @@ class ImportSummary:
     imported: int = 0
     partial: int = 0
     duplicate: int = 0
+    sheet: int = 0
     unmatched: int = 0
     failed: int = 0
     games: list[int] = field(default_factory=list)
@@ -198,6 +204,7 @@ class ImportSummary:
             "imported": self.imported,
             "partial": self.partial,
             "duplicates": self.duplicate,
+            "sheets": self.sheet,
             "unmatched": self.unmatched,
             "failed": self.failed,
             "games": len(self.games),
@@ -210,6 +217,7 @@ class ImportSummary:
         parts = [
             f"{len(self.games)} games imported",
             f"{self.duplicate} already owned" if self.duplicate else "",
+            f"{self.sheet} cue sheets kept for later" if self.sheet else "",
             f"{self.unmatched} unmatched" if self.unmatched else "",
             f"{self.failed} failed" if self.failed else "",
         ]
@@ -680,11 +688,29 @@ class Importer:
             stored = [st for st in stored if st not in stale]
 
         from_chd = [c for c in new.values() if c.from_chd]
+        roms = {r.id: r for r in game.roms}
+        if not from_chd and any(not is_sheet(roms[rom_id].name) for rom_id in new):
+            await self._sheets_from_store(session, game, missing_before, new)
         still_missing = [
             r
             for r in required_roms(game.roms)
             if r.id in missing_before and r.id not in new and not (from_chd and is_sheet(r.name))
         ]
+        if (
+            still_missing
+            and not stored
+            and not replacing
+            and all(is_sheet(roms[rom_id].name) for rom_id in new)
+        ):
+            # A cue alone is no sign the user has the game (a Redump cue pack has one for
+            # every game): kept in the cue store until the bins arrive.
+            for rom_id, c in new.items():
+                assert c.hashes is not None
+                data = await asyncio.to_thread(c.path.read_bytes)
+                await sheets.keep(session, c.hashes.sha1, _flat_name(roms[rom_id].name), data)
+                c.set(ImportResult.SHEET, game.id, f"Kept until the rest of {game.name} arrives")
+            await session.commit()
+            return
         if (
             still_missing
             and not stored
@@ -734,6 +760,25 @@ class Importer:
                 c.set(result, game.id, message)
             else:
                 c.set(ImportResult.DUPLICATE, game.id, f"Already have {game.name}")
+
+    async def _sheets_from_store(
+        self, session: AsyncSession, game: Game, missing: set[int], new: dict[int, Candidate]
+    ) -> None:
+        """Add the game's missing cue/gdi from the cue store to the files being placed."""
+        source = next(iter(new.values())).source
+        for rom in required_roms(game.roms):
+            if rom.id not in missing or rom.id in new or not is_sheet(rom.name):
+                continue
+            data = await sheets.get(session, rom.sha1)
+            if data is None:
+                continue
+            path = self.work / uuid.uuid4().hex / _flat_name(rom.name)
+            await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(path.write_bytes, data)
+            c = Candidate(source, path, f"{_flat_name(rom.name)} (cue store)", extracted=True)
+            c.hashes = hash_stream(io.BytesIO(data), len(data), rom.name)
+            c.matches = [rom]
+            new[rom.id] = c
 
     async def _taken_names(self, session: AsyncSession, game: Game, romset: Romset) -> set[str]:
         """Top-level names in the romset folder used by other games (case-insensitive)."""
@@ -1100,7 +1145,12 @@ class Importer:
             await self._finish_sources(session, ready)
 
     async def _finish_sources(self, session: AsyncSession, sources: list[Source]) -> None:
-        handled = {ImportResult.IMPORTED, ImportResult.PARTIAL, ImportResult.DUPLICATE}
+        handled = {
+            ImportResult.IMPORTED,
+            ImportResult.PARTIAL,
+            ImportResult.SHEET,
+            ImportResult.DUPLICATE,
+        }
         for source in sources:
             if self.remember_unmatched:
                 await self._remember(session, source)

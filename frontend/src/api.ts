@@ -209,7 +209,7 @@ export interface StoredFileEntry {
   files: string[]
 }
 
-export type ImportResultKind = 'imported' | 'partial' | 'duplicate' | 'unmatched' | 'failed'
+export type ImportResultKind = 'imported' | 'partial' | 'duplicate' | 'sheet' | 'unmatched' | 'failed'
 
 export interface ImportEvent {
   id: number
