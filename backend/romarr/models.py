@@ -235,6 +235,20 @@ class SeenFile(Base):
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class StoredSheet(Base):
+    """The cue store: cue/gdi sheets of games whose other files aren't here (yet), from a
+    Redump cue pack or an import. A sheet alone is no sign the user has the game, so it
+    starts no partial game; it's used when the game's bins are placed. Keyed by checksum, so
+    it outlives DAT updates. `data` is the file's bytes decoded as latin-1 (lossless)."""
+
+    __tablename__ = "sheet_store"
+
+    sha1: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    data: Mapped[str] = mapped_column(Text)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class StoredFormat(StrEnum):
     RAW = "raw"
     TORRENTZIP = "torrentzip"
@@ -287,6 +301,7 @@ class ImportResult(StrEnum):
     IMPORTED = "imported"
     PARTIAL = "partial"  # some files of a multi-file game
     DUPLICATE = "duplicate"  # already owned
+    SHEET = "sheet"  # a cue/gdi kept in the cue store until the game's bins arrive
     UNMATCHED = "unmatched"
     FAILED = "failed"
 

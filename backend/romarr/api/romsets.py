@@ -428,6 +428,14 @@ async def change_library(romset_id: int, body: LibraryChange, session: SessionDe
     return job_out(await enqueue(session, "library.move_romset", payload, PRIORITY_USER))
 
 
+@router.post("/{romset_id}/cues", status_code=202)
+async def fetch_cues(romset_id: int, session: SessionDep) -> JobOut:
+    """Get the romset's cue sheets from redump.info (needs internet)."""
+    await _get_romset(session, romset_id)
+    job = await enqueue(session, "romset.fetch_cues", {"romset_id": romset_id}, PRIORITY_USER)
+    return job_out(job)
+
+
 @router.post("/{romset_id}/verify", status_code=202)
 async def verify_romset(romset_id: int, session: SessionDep) -> JobOut:
     """Check every file of the romset for bitrot now."""

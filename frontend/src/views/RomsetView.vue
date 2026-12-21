@@ -135,7 +135,7 @@ async function setFormat(event: Event) {
   }
 }
 
-const running = ref<'scan' | 'verify' | null>(null)
+const running = ref<'scan' | 'verify' | 'cues' | null>(null)
 const collections = ref<GameCollection[]>([])
 const manualCollections = computed(() => collections.value.filter((c) => c.kind === 'manual'))
 
@@ -158,7 +158,7 @@ async function addToCollection(event: Event) {
   }
 }
 
-async function runJob(what: 'scan' | 'verify') {
+async function runJob(what: 'scan' | 'verify' | 'cues') {
   running.value = what
   error.value = notice.value = null
   try {
@@ -220,6 +220,16 @@ onMounted(async () => {
       </button>
       <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="!!running" title="Re-read every file and compare checksums (bitrot)" @click="runJob('verify')">
         {{ running === 'verify' ? 'Checking…' : 'Check files' }}
+      </button>
+      <button
+        v-if="romset.source === 'Redump'"
+        class="btn btn-outline-secondary btn-sm"
+        type="button"
+        :disabled="!!running"
+        title="Download this system's cue sheets from redump.info (needs internet). Games that only miss their cue are completed; the rest wait for their bins."
+        @click="runJob('cues')"
+      >
+        {{ running === 'cues' ? 'Getting cue sheets…' : 'Get cue sheets' }}
       </button>
       <button class="btn btn-outline-danger btn-sm" type="button" @click="remove">Remove romset</button>
     </div>

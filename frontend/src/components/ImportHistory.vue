@@ -15,6 +15,7 @@ const labels: Record<ImportResultKind, { text: string; cls: string }> = {
   imported: { text: 'Imported', cls: 'text-success-emphasis' },
   partial: { text: 'Partly imported', cls: 'text-info-emphasis' },
   duplicate: { text: 'Already owned', cls: 'text-body-secondary' },
+  sheet: { text: 'Cue kept', cls: 'text-body-secondary' },
   unmatched: { text: 'Unmatched', cls: 'text-warning' },
   failed: { text: 'Failed', cls: 'text-danger-emphasis' },
 }

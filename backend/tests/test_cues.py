@@ -89,3 +89,90 @@ async def test_library_scan_forgets_partial_games_of_shared_tracks(client, lib):
     found = await games(client)
     assert found["Castle (USA)"]["owned"] and not found["Castle (Europe)"]["partial"]
     assert (lib / CD / "Castle (USA)" / "Castle (USA) (Track 2).bin").read_bytes() == audio
+
+
+async def sheet_count() -> int:
+    from sqlalchemy import func, select
+
+    from romarr.db import get_sessionmaker
+    from romarr.models import StoredSheet
+
+    async with get_sessionmaker()() as session:
+        return await session.scalar(select(func.count()).select_from(StoredSheet))
+
+
+async def test_lone_cue_waits_in_the_cue_store(client, lib):
+    image = cd_image("lone")
+    game = disc("Lone (USA)", image)
+    await add_dat(client, make_dat(CD, {"Lone (USA)": game}))
+    await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+    job = await upload(client, game[0])
+    assert job["result"]["sheets"] == 1
+    assert not (await games(client))["Lone (USA)"]["partial"]
+    assert not (lib / CD).exists() or not any((lib / CD).iterdir())
+    assert await sheet_count() == 1
+
+    await upload(client, ("lone.bin", image))  # the bin alone: the cue comes from the store
+    assert (await games(client))["Lone (USA)"]["owned"]
+    assert (lib / CD / "Lone (USA)" / "Lone (USA).cue").read_bytes() == game[0][1]
+
+
+async def test_fetch_cue_sheets_completes_games(client, lib, monkeypatch):
+    import zipfile
+
+    from romarr import redump
+
+    image = cd_image("fetched")
+    game = disc("Fetched (USA)", image)
+    other = disc("Other (USA)", cd_image("other"))
+    await add_dat(client, make_dat(CD, {"Fetched (USA)": game, "Other (USA)": other}))
+    await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+    await upload(client, ("fetched.bin", image))
+    assert (await games(client))["Fetched (USA)"]["partial"]
+
+    def download_pack(code, name, dest):
+        assert code == "TCD" and name == CD
+        with zipfile.ZipFile(dest, "w") as zf:
+            for n, data in (game[0], other[0], ("Elsewhere.cue", cue_for("Elsewhere.bin"))):
+                zf.writestr(f"{CD}/{n}", data)
+
+    monkeypatch.setattr(redump, "find_code", lambda name: "TCD")
+    monkeypatch.setattr(redump, "download_pack", download_pack)
+    r = await client.post("/api/romsets/1/cues")
+    assert r.status_code == 202
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded", job
+    assert job["result"] == {"sheets": 2, "new": 2, "completed": 1}
+    found = await games(client)
+    assert found["Fetched (USA)"]["owned"] and not found["Other (USA)"]["partial"]
+
+
+def test_redump_codes_from_the_downloads_page():
+    from romarr import redump
+
+    html = """<tr><td>Sony PlayStation</td><td><a href="/datfile/PSX">Datfile</a>
+    <a href="/cues/PSX">Cuesheets</a></td></tr><tr><td>BD-Video</td><td>
+    <a href="/datfile/BD-VIDEO">Datfile</a></td></tr><tr><td>NEC PC Engine CD &amp; TurboGrafx CD</td>
+    <td><a href="/cues/PCE">Cuesheets</a></td></tr>"""
+    codes = redump.cue_codes(html)
+    assert codes == {"sonyplaystation": "PSX", "necpcenginecdturbografxcd": "PCE"}
+    assert codes[redump._key("Sony - PlayStation")] == "PSX"
+    assert codes[redump._key("NEC - PC Engine CD & TurboGrafx CD")] == "PCE"
+
+
+async def test_library_scan_moves_cue_only_partial_games_to_the_store(client, lib):
+    game = disc("Pair (USA)", cd_image("pair-1"), cd_image("pair-2"))
+    await add_dat(client, make_dat(CD, {"Pair (USA)": game}))
+    await client.patch("/api/romsets/1", json={"storage_format": "raw"})
+    await upload(client, game[0], game[1])
+    folder = lib / CD / "Pair (USA)"
+    (folder / game[1][0]).unlink()  # deleted by hand: only the cue is left
+
+    r = await client.post("/api/romsets/1/scan")
+    await run_queued_jobs()
+    job = (await client.get(f"/api/jobs/{r.json()['id']}")).json()
+    assert job["status"] == "succeeded" and job["result"]["cleared"] == 1, job
+    assert not (await games(client))["Pair (USA)"]["partial"]
+    assert not folder.exists()
+    assert await sheet_count() == 1
