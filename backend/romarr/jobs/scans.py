@@ -57,6 +57,31 @@ async def _filler_partials(session: AsyncSession, stored: list[StoredFile]) -> l
     return [s for gid in partial for s in by_game[gid]]
 
 
+async def _shared_partials(session: AsyncSession, stored: list[StoredFile]) -> list[StoredFile]:
+    """Files of partial games that hold nothing but files an owned game of the romset has too
+    (an audio track identical across regions). Imports before this rule started the other
+    regions from such a track; undo that. The owned game keeps its copy."""
+    by_game: dict[int, list[StoredFile]] = {}
+    for s in stored:
+        by_game.setdefault(s.game_id, []).append(s)
+    owned = set(
+        await session.scalars(select(Game.id).where(Game.id.in_(list(by_game)), Game.owned))
+    )
+    owned_sha1s = {e.get("sha1") for gid in owned for s in by_game[gid] for e in s.contents or []}
+    return [
+        s
+        for gid, files in by_game.items()
+        if gid not in owned
+        and all(
+            s.format == StoredFormat.RAW
+            and s.sha1 in owned_sha1s
+            and not any(is_sheet(e.get("name", "")) for e in s.contents or [])
+            for s in files
+        )
+        for s in files
+    ]
+
+
 def _recycle_quietly(root: Path, path: Path) -> None:
     if path.exists():
         recycle(root, path)
@@ -137,14 +162,16 @@ async def library_scan(ctx: JobContext) -> dict[str, Any]:
                 await refresh_owned(session, {s.game_id for s in gone})
             await session.commit()
             missing += len(gone)
-            junk = await _filler_partials(session, [s for s in stored if s not in gone])
+            kept = [s for s in stored if s not in gone]
+            junk = await _filler_partials(session, kept)
+            junk += [s for s in await _shared_partials(session, kept) if s not in junk]
             for s in junk:
                 await asyncio.to_thread(_recycle_quietly, root, root / s.path)
                 await session.delete(s)
             if junk:
                 await session.flush()
                 await refresh_owned(session, {s.game_id for s in junk})
-                log.info("%s: forgot %d placeholder files of partial games", romset.name,
+                log.info("%s: forgot %d placeholder or shared files of partial games", romset.name,
                          len(junk))  # fmt: skip
             await session.commit()
             cleared += len(junk)
